@@ -1,5 +1,7 @@
 <div align="center">
 
+[![Support me on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20my%20mods-ff5e5b?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/pogkai)
+
 <img src="docs/images/banner.jpg" alt="Su-57 approaching over sunset clouds with upper-wing vapor and paired wingtip vortices" width="100%">
 
 <br>

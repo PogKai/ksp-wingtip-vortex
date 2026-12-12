@@ -4,6 +4,38 @@ All notable changes to KSP Wingtip Vortex.
 
 ---
 
+## 2.3.0 — Tabbed settings, sensitivity, scaled wakes and biplanes
+
+### Added
+
+* **Tabbed settings window.** The in-flight window now shows one effect at a time on three tabs, Vortices, Vapor and Contrails, under the shared Look presets. A tab is greyed while its effect is switched off, and the window keeps the same size on every tab.
+* **Sensitivity sliders** for wingtip vortices and for wing vapor, 0 to 200%. Lower needs a harder pull before the effect appears; higher shows it in gentler turns. 0% doubles the load needed, 200% halves it.
+* **Look presets**: Subtle, Default and Cinematic set the strength, length, width and sensitivity dials together.
+* **Vortex Length and Width sliders**, and a **Natural wake breakup** switch: old high-altitude wakes grow long waves and pinch into segments.
+* **The contrail Starts slider now reads in kilometres** on the body being flown, in place of a percentage.
+* **The window follows the game's UI scale.**
+* **Biplanes.** A second wing standing clear above or below the first sheds its own pair of tip vortices. Each wing's vortex follows the lift that wing carries, so it needs a harder pull to appear than a single wing's.
+
+### Changed
+
+* **Wakes scale with the aircraft.** A wider wing leaves a longer-lived, thicker vortex; craft with a span of 16 m or less look as before.
+* **Wakes sink** behind a craft in near-level flight, at a rate set by its weight, span and speed.
+* **Canards and second wings** show a vortex by how much lift they carry compared with the wing.
+* **Rockets draw a trail from every fin** in the aft ring, up to eight.
+* **Aircraft with the wing at the back of a long fuselage** now start the vortex at the wingtip, not on an inboard panel.
+* **High-altitude contrails** build up over their first half second and thin out gradually toward the end, in place of starting at full strength and stopping short.
+* Shorter tooltips, shown on a single line at the bottom of the window.
+
+### Fixed
+
+* A fault while drawing no longer repeats every frame: after five failures the affected effect stops for that craft and the full error is written to `KSP.log`.
+* Effects that are switched off no longer do their per-frame work.
+* Less per-frame work and memory churn when measuring the craft and its wing.
+* **Wing vapor draws at half resolution unless a thin leading-edge vortex needs the full one.** A craft with no such vortex was drawn at full resolution almost all the time, four times the pixel work.
+* The vapor's final blend covers only the part of the screen the vapor is in, not the whole screen.
+
+---
+
 ## 2.2.2 — Seat-controlled and drone craft
 
 ### Fixed

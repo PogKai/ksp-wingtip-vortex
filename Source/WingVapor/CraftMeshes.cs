@@ -8,7 +8,7 @@ namespace VortexVapor
         public struct Surface { public Vector3[] Vertices; public int[] Triangles; public Part Owner; public string Name; }
 
         // A renderer's mesh in its own frame, read once; ToWorld is taken again on each use.
-        public class Cached { public Renderer Renderer; public Part Owner; public Vector3[] Local; public int[] Triangles; public SkinnedMeshRenderer Skin; }
+        public class Cached { public Renderer Renderer; public Part Owner; public Vector3[] Local; public int[] Triangles; public SkinnedMeshRenderer Skin; public bool StoreKnown, Store; }
         public struct Raw { public Vector3[] Local; public int[] Triangles; public Matrix4x4 ToWorld; }
 
         // The static meshes of every renderer worth reading, kept until the craft changes (skinned ones are baked each time, in Read).
@@ -36,7 +36,10 @@ namespace VortexVapor
             var raw = new List<Raw>(cache.Count);
             foreach (Cached c in cache)
             {
-                if (c.Renderer == null || c.Owner == null || !c.Renderer.enabled || BDArmoryCraft.IsWingStore(c.Owner, up)) continue;
+                if (c.Renderer == null || c.Owner == null || !c.Renderer.enabled) continue;
+                // Decided once per cached mesh: the cache is dropped whenever the craft or its frame changes.
+                if (!c.StoreKnown) { c.Store = BDArmoryCraft.IsWingStore(c.Owner, up); c.StoreKnown = true; }
+                if (c.Store) continue;
                 if (c.Skin == null) { raw.Add(new Raw { Local = c.Local, Triangles = c.Triangles, ToWorld = c.Renderer.transform.localToWorldMatrix }); continue; }
                 Mesh baked = new Mesh();
                 try

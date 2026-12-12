@@ -13,8 +13,9 @@ namespace VortexVapor
         public const float MaxIntensity = 2f;
 
         static bool loaded;
-        static bool vortexOn = true, vaporOn = true, vaporSheet = true, contrailOn = true;
-        static float vortexIntensity = 1f, vaporIntensity = 1f, sheetDepth = 1f;
+        static bool vortexOn = true, vaporOn = true, vaporSheet = true, contrailOn = true, wakeBreakup = true;
+        static float vortexIntensity = 1f, vaporIntensity = 1f, sheetDepth = 1f, vortexLength = 1f, vortexWidth = 1f;
+        static float vortexSensitivity = 1f, vaporSensitivity = 1f;
         static float contrailStrength = 1f, contrailLength = 1f, contrailWidth = 1f, contrailStart = 1f;
 
         // The high-altitude contrail regime by ambient temperature: fully developed at or below Cold,
@@ -37,6 +38,16 @@ namespace VortexVapor
         public static float VortexIntensity { get { Ensure(); return vortexIntensity; } set { Ensure(); value = Clamp(value); if (vortexIntensity != value) { vortexIntensity = value; Touch(); } } }
         public static float VaporIntensity { get { Ensure(); return vaporIntensity; } set { Ensure(); value = Clamp(value); if (vaporIntensity != value) { vaporIntensity = value; Touch(); } } }
 
+        public static float VortexSensitivity { get { Ensure(); return vortexSensitivity; } set { Ensure(); value = Clamp(value); if (vortexSensitivity != value) { vortexSensitivity = value; Touch(); } } }
+        public static float VaporSensitivity { get { Ensure(); return vaporSensitivity; } set { Ensure(); value = Clamp(value); if (vaporSensitivity != value) { vaporSensitivity = value; Touch(); } } }
+        // The slider's 0..2 as a factor on the load the effect reads: x0.5 at 0%, x1 at 100%, x2 at 200%.
+        public static float VortexSensitivityGain { get { Ensure(); return Mathf.Pow(2f, vortexSensitivity - 1f); } }
+        public static float VaporSensitivityGain { get { Ensure(); return Mathf.Pow(2f, vaporSensitivity - 1f); } }
+        // Multipliers of the craft-scaled wake life and tube width, and the long-wave breakup of old wakes.
+        public static float VortexLength { get { Ensure(); return vortexLength; } set { Ensure(); value = Clamp(value); if (vortexLength != value) { vortexLength = value; Touch(); } } }
+        public static float VortexWidth { get { Ensure(); return vortexWidth; } set { Ensure(); value = Clamp(value); if (vortexWidth != value) { vortexWidth = value; Touch(); } } }
+        public static bool WakeBreakup { get { Ensure(); return wakeBreakup; } set { Ensure(); if (wakeBreakup != value) { wakeBreakup = value; Touch(); } } }
+
         // Wing vapor raymarched (true) or drawn as the legacy particle puffs (false), and how high the
         // raymarched vapor stands off the wing, as a share of the default.
         public static bool VaporSheet { get { Ensure(); return vaporSheet; } set { Ensure(); if (vaporSheet != value) { vaporSheet = value; Touch(); } } }
@@ -58,9 +69,20 @@ namespace VortexVapor
         public static void ResetToDefaults()
         {
             Ensure();
-            vortexOn = vaporOn = vaporSheet = contrailOn = true;
-            vortexIntensity = vaporIntensity = sheetDepth = 1f;
-            contrailStrength = contrailLength = contrailWidth = contrailStart = 1f;
+            vortexOn = vaporOn = vaporSheet = contrailOn = wakeBreakup = true;
+            contrailStart = 1f;
+            ApplyPreset(1f, 1f, 1f);
+        }
+
+        // Sets every strength, length and width dial; switches and the contrail start are left alone.
+        public static void ApplyPreset(float strength, float length, float width, float sensitivity = 1f)
+        {
+            Ensure();
+            vortexSensitivity = vaporSensitivity = Clamp(sensitivity);
+            vortexIntensity = vaporIntensity = contrailStrength = Clamp(strength);
+            vortexLength = contrailLength = Clamp(length);
+            vortexWidth = contrailWidth = Clamp(width);
+            sheetDepth = 1f;
             Touch();
         }
 
@@ -78,6 +100,11 @@ namespace VortexVapor
                 vaporOn = ReadBool(node, "vaporEnabled", true);
                 vortexIntensity = Clamp(ReadFloat(node, "vortexIntensity", 1f));
                 vaporIntensity = Clamp(ReadFloat(node, "vaporIntensity", 1f));
+                vortexLength = Clamp(ReadFloat(node, "vortexLength", 1f));
+                vortexSensitivity = Clamp(ReadFloat(node, "vortexSensitivity", 1f));
+                vaporSensitivity = Clamp(ReadFloat(node, "vaporSensitivity", 1f));
+                vortexWidth = Clamp(ReadFloat(node, "vortexWidth", 1f));
+                wakeBreakup = ReadBool(node, "wakeBreakup", true);
                 vaporSheet = ReadBool(node, "vaporSheet", true);
                 sheetDepth = Clamp(ReadFloat(node, "sheetDepth", 1f));
                 contrailOn = ReadBool(node, "contrailEnabled", true);
@@ -102,6 +129,11 @@ namespace VortexVapor
                 node.AddValue("vaporEnabled", vaporOn.ToString());
                 node.AddValue("vortexIntensity", vortexIntensity.ToString("F2", CultureInfo.InvariantCulture));
                 node.AddValue("vaporIntensity", vaporIntensity.ToString("F2", CultureInfo.InvariantCulture));
+                node.AddValue("vortexLength", vortexLength.ToString("F2", CultureInfo.InvariantCulture));
+                node.AddValue("vortexSensitivity", vortexSensitivity.ToString("F2", CultureInfo.InvariantCulture));
+                node.AddValue("vaporSensitivity", vaporSensitivity.ToString("F2", CultureInfo.InvariantCulture));
+                node.AddValue("vortexWidth", vortexWidth.ToString("F2", CultureInfo.InvariantCulture));
+                node.AddValue("wakeBreakup", wakeBreakup.ToString());
                 node.AddValue("vaporSheet", vaporSheet.ToString());
                 node.AddValue("sheetDepth", sheetDepth.ToString("F2", CultureInfo.InvariantCulture));
                 node.AddValue("contrailEnabled", contrailOn.ToString());
@@ -191,6 +223,7 @@ namespace VortexVapor
     {
         const int WindowId = 0x57545601;
         const float SaveDelay = 1f;   // s after the last change
+        const float WindowWidth = 320f, BodyHeight = 170f;
 
         Rect rect = new Rect(140f, 140f, 290f, 10f);
         bool open, uiHidden;
@@ -261,39 +294,75 @@ namespace VortexVapor
         {
             if (!open || uiHidden) return;
             GUI.skin = HighLogic.Skin;
-            rect = GUILayout.Window(WindowId, rect, Draw, "Wingtip Vortex " + global::WingtipVortex.ModVersion, GUILayout.Width(300f));
-            rect.x = Mathf.Clamp(rect.x, 0f, Screen.width - 60f);
-            rect.y = Mathf.Clamp(rect.y, 0f, Screen.height - 40f);
+            // Follows the game's UI scale setting.
+            float scale = Mathf.Clamp(GameSettings.UI_SCALE, 0.5f, 3f);
+            Matrix4x4 before = GUI.matrix;
+            GUIUtility.ScaleAroundPivot(new Vector2(scale, scale), Vector2.zero);
+            rect = GUILayout.Window(WindowId, rect, Draw, "Wingtip Vortex " + global::WingtipVortex.ModVersion, GUILayout.Width(WindowWidth));
+            GUI.matrix = before;
+            rect.x = Mathf.Clamp(rect.x, 0f, Screen.width / scale - 60f);
+            rect.y = Mathf.Clamp(rect.y, 0f, Screen.height / scale - 40f);
         }
 
         void Draw(int id)
         {
             if (heading == null) heading = new GUIStyle(GUI.skin.toggle) { richText = true };
-            if (note == null) note = new GUIStyle(GUI.skin.label) { fontSize = 11, wordWrap = true };
+            if (note == null) note = new GUIStyle(GUI.skin.label) { fontSize = 11, wordWrap = false, clipping = TextClipping.Clip };
+            if (tabStyle == null) tabStyle = new GUIStyle(GUI.skin.button) { richText = true };
 
             GUILayout.Space(4f);
-            ModSettings.VortexOn = GUILayout.Toggle(ModSettings.VortexOn, " <b>Wingtip vortices</b>", heading);
-            ModSettings.VortexIntensity = IntensityRow("Strength", ModSettings.VortexIntensity, ModSettings.VortexOn);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Look", GUILayout.Width(40f));
+            if (GUILayout.Button(new GUIContent("Subtle", "Fainter, shorter and thinner than the default."))) ModSettings.ApplyPreset(0.6f, 0.7f, 0.8f, 0.75f);
+            if (GUILayout.Button(new GUIContent("Default", "Every dial back to 100%."))) ModSettings.ApplyPreset(1f, 1f, 1f);
+            if (GUILayout.Button(new GUIContent("Cinematic", "Stronger, longer and thicker than the default."))) ModSettings.ApplyPreset(1.3f, 1.6f, 1.2f, 1.25f);
+            GUILayout.EndHorizontal();
 
-            GUILayout.Space(8f);
-            ModSettings.VaporOn = GUILayout.Toggle(ModSettings.VaporOn, " <b>Wing vapor</b>", heading);
-            ModSettings.VaporIntensity = IntensityRow("Density", ModSettings.VaporIntensity, ModSettings.VaporOn);
-            bool raymarched = !Legacy;
-            ModSettings.SheetDepth = IntensityRow("Height", ModSettings.SheetDepth, ModSettings.VaporOn && raymarched);
-            bool wasEnabled = GUI.enabled;
-            GUI.enabled = wasEnabled && ModSettings.VaporOn;
-            ModSettings.VaporSheet = !GUILayout.Toggle(Legacy, " Legacy particle vapor");
-            GUI.enabled = wasEnabled;
-            if (Legacy && ModSettings.VaporOn) GUILayout.Label("The older puff effect, in place of the raymarched vapor.", note);
+            GUILayout.Space(6f);
+            float tabWidth = (WindowWidth - GUI.skin.window.padding.horizontal - 2f * tabStyle.margin.left) / 3f;
+            GUILayout.BeginHorizontal();
+            TabButton(0, "Vortices", "Wingtip vortices", ModSettings.VortexOn, tabWidth);
+            TabButton(1, "Vapor", "Wing vapor", ModSettings.VaporOn, tabWidth);
+            TabButton(2, "Contrails", "High-altitude contrails", ModSettings.ContrailOn, tabWidth);
+            GUILayout.EndHorizontal();
 
-            GUILayout.Space(8f);
-            ModSettings.ContrailOn = GUILayout.Toggle(ModSettings.ContrailOn, " <b>High-altitude contrails</b>", heading);
-            bool contrails = ModSettings.ContrailOn;
-            ModSettings.ContrailStrength = IntensityRow("Strength", ModSettings.ContrailStrength, contrails);
-            ModSettings.ContrailLength = IntensityRow("Length", ModSettings.ContrailLength, contrails);
-            ModSettings.ContrailWidth = IntensityRow("Width", ModSettings.ContrailWidth, contrails);
-            ModSettings.ContrailStart = IntensityRow("Starts", ModSettings.ContrailStart, contrails);
-            if (contrails) GUILayout.Label(StartNote(), note);
+            // Fixed height, so the window is the same size on every tab.
+            GUILayout.BeginVertical(GUILayout.Height(BodyHeight));
+            if (tab == 0)
+            {
+                ModSettings.VortexOn = GUILayout.Toggle(ModSettings.VortexOn, " <b>Wingtip vortices</b>", heading);
+                bool vortices = ModSettings.VortexOn;
+                ModSettings.VortexIntensity = IntensityRow("Strength", "How bright the tip vortices are.", ModSettings.VortexIntensity, vortices);
+                ModSettings.VortexSensitivity = IntensityRow("Sensitivity", "How readily vortices appear; higher shows them in gentler turns.", ModSettings.VortexSensitivity, vortices);
+                ModSettings.VortexLength = IntensityRow("Length", "How long a vortex stays visible.", ModSettings.VortexLength, vortices);
+                ModSettings.VortexWidth = IntensityRow("Width", "How thick the vortex is.", ModSettings.VortexWidth, vortices);
+                bool was = GUI.enabled;
+                GUI.enabled = was && vortices;
+                ModSettings.WakeBreakup = GUILayout.Toggle(ModSettings.WakeBreakup, new GUIContent(" Natural wake breakup", "Old wakes go wavy and pinch into segments."));
+                GUI.enabled = was;
+            }
+            else if (tab == 1)
+            {
+                ModSettings.VaporOn = GUILayout.Toggle(ModSettings.VaporOn, " <b>Wing vapor</b>", heading);
+                ModSettings.VaporIntensity = IntensityRow("Density", "How thick the vapor over the wing looks.", ModSettings.VaporIntensity, ModSettings.VaporOn);
+                bool raymarched = !Legacy;
+                ModSettings.VaporSensitivity = IntensityRow("Sensitivity", "How readily vapor forms; higher forms it in gentler turns.", ModSettings.VaporSensitivity, ModSettings.VaporOn && raymarched);
+                ModSettings.SheetDepth = IntensityRow("Height", "How far the vapor stands off the wing.", ModSettings.SheetDepth, ModSettings.VaporOn && raymarched);
+                bool wasEnabled = GUI.enabled;
+                GUI.enabled = wasEnabled && ModSettings.VaporOn;
+                ModSettings.VaporSheet = !GUILayout.Toggle(Legacy, new GUIContent(" Legacy particle vapor", "The older particle puffs in place of the new vapor."));
+                GUI.enabled = wasEnabled;
+            }
+            else
+            {
+                ModSettings.ContrailOn = GUILayout.Toggle(ModSettings.ContrailOn, " <b>High-altitude contrails</b>", heading);
+                bool contrails = ModSettings.ContrailOn;
+                ModSettings.ContrailStrength = IntensityRow("Strength", "How bright the contrails are.", ModSettings.ContrailStrength, contrails);
+                ModSettings.ContrailLength = IntensityRow("Length", "How long a contrail lasts.", ModSettings.ContrailLength, contrails);
+                ModSettings.ContrailWidth = IntensityRow("Width", "How thick a contrail is.", ModSettings.ContrailWidth, contrails);
+                ModSettings.ContrailStart = IntensityRow("Starts", "The altitude where contrails begin; right is higher.", ModSettings.ContrailStart, contrails, StartText());
+            }
+            GUILayout.EndVertical();
 
             GUILayout.Space(10f);
             GUILayout.BeginHorizontal();
@@ -303,32 +372,42 @@ namespace VortexVapor
                 if (button != null) button.SetFalse(true); else OnClose();
             }
             GUILayout.EndHorizontal();
-            GUILayout.Label("Alt+V opens and closes this window. 100% is the default look.", note);
+            // Fixed height, so the window does not jump as the pointer moves.
+            if (Event.current.type == EventType.Repaint) tip = GUI.tooltip;
+            GUILayout.Label(string.IsNullOrEmpty(tip) ? "Alt+V opens and closes this window." : tip, note, GUILayout.Height(16f));
             GUI.DragWindow();
         }
 
-        GUIStyle heading, note;
+        GUIStyle heading, note, tabStyle;
+        string tip;
+        static int tab;   // 0 vortices, 1 vapor, 2 contrails; kept between scenes
 
-        // Where contrails begin on the body being flown, so the Starts slider reads in kilometres.
-        static string StartNote()
+        // A tab; greyed while its effect is switched off.
+        void TabButton(int index, string label, string effect, bool on, float width)
         {
-            CelestialBody body = FlightGlobals.currentMainBody;
-            float km = ModSettings.ContrailStartKm(body);
-            if (float.IsNaN(km)) return "No atmosphere here, so no contrails.";
-            if (km < 0f) return "The air on " + body.bodyName + " never gets cold enough for contrails at this setting.";
-            return "Contrails begin at about " + km.ToString("F1", CultureInfo.InvariantCulture) + " km on " + body.bodyName + "; drag right to start higher.";
+            var content = new GUIContent(on ? label : "<color=#909090>" + label + "</color>", effect + (on ? "." : ", switched off."));
+            if (GUILayout.Toggle(tab == index, content, tabStyle, GUILayout.Width(width))) tab = index;
+        }
+
+        // Where contrails begin on the body being flown, shown on the Starts row in place of a percentage.
+        static string StartText()
+        {
+            float km = ModSettings.ContrailStartKm(FlightGlobals.currentMainBody);
+            if (float.IsNaN(km)) return "n/a";
+            if (km < 0f) return "never";
+            return km.ToString("F1", CultureInfo.InvariantCulture) + " km";
         }
         static bool Legacy { get { return !ModSettings.VaporSheet; } }
 
         // 0 to MaxIntensity in 5% steps, snapping to 100%; greyed out while its effect is off.
-        static float IntensityRow(string label, float value, bool enabled)
+        static float IntensityRow(string label, string tooltip, float value, bool enabled, string valueText = null)
         {
             bool wasEnabled = GUI.enabled;
             GUI.enabled = wasEnabled && enabled;
             GUILayout.BeginHorizontal();
-            GUILayout.Label(label, GUILayout.Width(64f));
+            GUILayout.Label(new GUIContent(label, tooltip), GUILayout.Width(78f));
             float raw = GUILayout.HorizontalSlider(value, 0f, ModSettings.MaxIntensity);
-            GUILayout.Label(Mathf.RoundToInt(value * 100f) + "%", GUILayout.Width(44f));
+            GUILayout.Label(valueText ?? Mathf.RoundToInt(value * 100f) + "%", GUILayout.Width(44f));
             GUILayout.EndHorizontal();
             GUI.enabled = wasEnabled;
             // Unchanged until dragged, so a saved 0.97 is not rounded by drawing the window.

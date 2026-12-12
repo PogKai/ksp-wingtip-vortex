@@ -31,7 +31,9 @@ namespace VortexVapor
         const float GameStepScaleCap = 1.5f;
         // flight IDs of the parts under the canard's sheet, for the puffs.
         public static readonly HashSet<uint> CanardParts = new HashSet<uint>();
-        bool hooked, camerasLogged;
+        bool hooked, camerasLogged, stopped;
+        const int MaxFailures = 5;
+        int failures;
         float nextLog;
 
         // What LateUpdate asked for this frame; drawn when the flight camera is about to render.
@@ -175,7 +177,7 @@ namespace VortexVapor
             pendingStart = Time.time;
             remeasuring = true;
             try { Measure(v, true); }
-            catch (Exception e) { pending = null; Debug.Log("[VORTEX] wing vapor: raymarch remeasure failed: " + e.Message); }
+            catch (Exception e) { pending = null; Debug.Log("[VORTEX] wing vapor: raymarch remeasure failed: " + e); }
             finally { remeasuring = false; }
         }
 
@@ -187,8 +189,8 @@ namespace VortexVapor
         WingShape lastShape, prevShape;
         float lastShapeAt, prevShapeAt;
         bool carried, newMeasure;
-        float[] shownL, shownC, shownM, offL, offC, offM;
-        bool haveOffset;
+        float[] shownL, shownC, shownM, offL, offC, offM, carryL, carryC, carryM;
+        bool haveOffset, shown;
 
         void CarryShape()
         {
@@ -196,7 +198,14 @@ namespace VortexVapor
             float gap = lastShapeAt - prevShapeAt;
             float k = gap > 0.02f ? Mathf.Min(Time.time - lastShapeAt, CarryMaxS) / gap : 0f;
             int n = WingShape.Stations;
-            var lead = new float[n]; var chord = new float[n]; var mid = new float[n];
+            if (carryL == null || carryL.Length != n)
+            {
+                carryL = new float[n]; carryC = new float[n]; carryM = new float[n];
+                shownL = new float[n]; shownC = new float[n]; shownM = new float[n];
+                offL = new float[n]; offC = new float[n]; offM = new float[n];
+                shown = false;
+            }
+            float[] lead = carryL, chord = carryC, mid = carryM;
             for (int i = 0; i < n; i++)
             {
                 float l = lastShape.LeadingM[i], t = l + lastShape.ChordM[i], m = lastShape.MidM[i];
@@ -208,10 +217,9 @@ namespace VortexVapor
             if (newMeasure)
             {
                 newMeasure = false;
-                haveOffset = carried && shownL != null;
+                haveOffset = carried && shown;
                 if (haveOffset)
                 {
-                    offL = new float[n]; offC = new float[n]; offM = new float[n];
                     for (int i = 0; i < n; i++) { offL[i] = shownL[i] - lead[i]; offC[i] = shownC[i] - chord[i]; offM[i] = shownM[i] - mid[i]; }
                 }
             }
@@ -232,14 +240,15 @@ namespace VortexVapor
             CarriedM = moved;
             if (moved < CarryMinM)
             {
-                if (carried) { driver.SetShape(lastShape); carried = false; shownL = null; }
+                if (carried) { driver.SetShape(lastShape); carried = false; shown = false; }
                 return;
             }
             WingShape s = lastShape.Copy();
             s.LeadingM = lead; s.ChordM = chord; s.MidM = mid;
             driver.SetShape(s);
             carried = true;
-            shownL = lead; shownC = chord; shownM = mid;
+            Array.Copy(lead, shownL, n); Array.Copy(chord, shownC, n); Array.Copy(mid, shownM, n);
+            shown = true;
         }
 
         // How far the shape was carried on this frame (dev logs).
@@ -252,7 +261,7 @@ namespace VortexVapor
             var timing = System.Diagnostics.Stopwatch.StartNew();
             remeasuring = true;
             try { built = Apply(job); }
-            catch (Exception e) { built = false; Debug.Log("[VORTEX] wing vapor: raymarch remeasure failed: " + e.Message); }
+            catch (Exception e) { built = false; Debug.Log("[VORTEX] wing vapor: raymarch remeasure failed: " + e); }
             finally { remeasuring = false; }
             if (WingVaporAddon.Verbose)
                 Debug.Log($"[VORTEX] wing vapor: wings moved {pendingMoved:F2} m off the measured pose, airframe again {1000 * (Time.time - pendingStart):F0} ms later; main thread {job.MainMs + timing.Elapsed.TotalMilliseconds:F1} ms (read {job.MainMs:F1}: outlines {job.OutlineMs:F1}, body {job.BodyMs:F1}, meshes {job.MeshMs:F1}; apply {timing.Elapsed.TotalMilliseconds:F1}), worker {job.BuildMs + job.CoverMs + job.FinishMs:F0} ms (airframe {job.BuildMs:F0} incl. flatten {job.FlattenMs:F0}, cover {job.CoverMs:F0}, size {job.SizeMs:F0}, body {job.BodyBuildMs:F0}, prepare {job.PrepareMs:F0}) for {job.V.vesselName}");
@@ -281,6 +290,8 @@ namespace VortexVapor
         public void Request(Vessel v, float daylight, float opacity, float reachScale)
         {
             Drawing = false;
+            // Switched off in the settings: no measurement or camera step; the next step starts afresh.
+            if (stopped || opacity <= 0.01f) { lastStepTime = -1f; return; }
             if (!Available || v == null || v.rootPart == null || BrokenOff(v)) return;
             Prepare(v);
             if (!built) return;
@@ -297,7 +308,25 @@ namespace VortexVapor
 
         // Upstream works the frame out in onBeforeRender, once every transform is final: here,
         // when the flight camera is about to cull.
+        // A camera callback: an exception here would repeat every frame and skip other mods' callbacks.
         void OnPreCull(Camera cam)
+        {
+            try { StepAndDraw(cam); }
+            catch (Exception e)
+            {
+                Drawing = false;
+                failures++;
+                Debug.Log($"[VORTEX] wing vapor: error in the camera step ({failures}/{MaxFailures}): {e}");
+                if (failures < MaxFailures) return;
+                stopped = true;
+                Camera.onPreCull -= OnPreCull;
+                hooked = false;
+                requestedFrame = -1;
+                Debug.Log("[VORTEX] wing vapor: too many errors, raymarched vapor switched off for this craft this flight");
+            }
+        }
+
+        void StepAndDraw(Camera cam)
         {
             if (requestedFrame != Time.frameCount || vessel == null || vessel.rootPart == null) return;
             Camera flight = FlightCamera.fetch != null ? FlightCamera.fetch.mainCamera : null;
@@ -351,7 +380,8 @@ namespace VortexVapor
                 Position = root.position + attitude * flexShift,
                 Attitude = attitude * turn,
                 Velocity = vessel.GetSrfVelocity(),
-                RawLoadG = MeasureLoad(attitude * Vector3.up),
+                // The sensitivity setting scales the load every vapor threshold is read against.
+                RawLoadG = MeasureLoad(attitude * Vector3.up) * ModSettings.VaporSensitivityGain,
                 AltitudeM = vessel.altitude,
                 SunDirection = toSun,
                 Daylight = daylight,
@@ -448,11 +478,15 @@ namespace VortexVapor
         }
 
         // Gaussian elimination with partial pivoting; false when singular.
-        static bool Solve(double[,] m, double[] rhs, double[] x)
+        readonly double[,] solveA = new double[8, 8];
+        readonly double[] solveY = new double[8];
+        bool Solve(double[,] m, double[] rhs, double[] x)
         {
             int n = rhs.Length;
-            var a = (double[,])m.Clone();
-            var y = (double[])rhs.Clone();
+            double[,] a = solveA;
+            double[] y = solveY;
+            Array.Copy(m, a, m.Length);
+            Array.Copy(rhs, y, n);
             for (int k = 0; k < n; k++)
             {
                 int pivot = k;
@@ -540,7 +574,7 @@ namespace VortexVapor
                 if (ls != null) liftSurfaces.Add(ls);
             }
             try { built = Measure(v); }
-            catch (Exception e) { Debug.Log("[VORTEX] wing vapor: raymarch airframe failed: " + e.Message); }
+            catch (Exception e) { Debug.Log("[VORTEX] wing vapor: raymarch airframe failed: " + e); }
             Debug.Log($"[VORTEX] wing vapor: airframe build {timing.Elapsed.TotalMilliseconds:F1} ms for {v.vesselName}, {partCount} parts, grounded {measuredGrounded}");
         }
 
@@ -639,7 +673,7 @@ namespace VortexVapor
             var surfaces = new List<SurfacePolygon>();
             var owners = new List<Part>();
             var lifting = new HashSet<Part>();
-            foreach (PartAeroState s in AeroState.Read(v, -upWorld))
+            foreach (PartAeroState s in AeroState.Read(v, -upWorld, measureParts))
             {
                 if (BDArmoryCraft.IsWingStore(s.part, upWorld)) continue;
                 PartBox box = s.box;
@@ -717,7 +751,7 @@ namespace VortexVapor
         bool Apply(MeasureJob job)
         {
             Vessel v = job.V;
-            if (job.Error != null) throw job.Error;
+            if (job.Error != null) throw new Exception("airframe worker failed", job.Error);
             if (!job.Ok)
             {
                 Debug.Log($"[VORTEX] wing vapor: raymarch: no wing found on {v.vesselName} ({job.Surfaces.Count} lifting outlines)");
@@ -861,6 +895,7 @@ namespace VortexVapor
         // Every visible mesh's triangles in the canonical frame, nine floats each.
         // Main thread: the matrices only. The vertices are moved into the craft frame in Flatten, on the worker.
         List<CraftMeshes.Cached> meshCache;
+        readonly List<PartAeroState> measureParts = new List<PartAeroState>();
 
         List<CraftMeshes.Raw> Triangles(Vessel v, Quaternion toCanonical)
         {

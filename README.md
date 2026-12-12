@@ -42,6 +42,16 @@ Upgrading from 1.5 with the optional **Volumetric Wing Vapor** add-on? Remove th
 
 <br>
 
+## New in 2.3.0
+
+* **Tabbed settings window**: Vortices, Vapor and Contrails tabs under shared Look presets (Subtle, Default, Cinematic), with new Sensitivity, Length and Width sliders and a Natural wake breakup switch
+* **Scaled wakes**: a wider wing leaves a longer-lived, thicker vortex, and wakes sink behind the aircraft
+* **Biplanes**: a second wing standing clear above or below the first sheds its own pair of tip vortices
+* **Contrails**: high-altitude contrails build up and thin out gradually
+* **Faster vapor**: wing vapor draws at half resolution unless a thin leading-edge vortex needs the full one
+
+<br>
+
 ## New in 2.2.2
 
 * **Seat-controlled and drone craft**: a craft flown from an external command seat, or by a probe core, now gets wingtip vortices and wing vapor; only debris with no control part is skipped
@@ -101,7 +111,7 @@ Both effects are limited by air density, not height, so the limits fall at a dif
 
 * Works with **stock aerodynamics** or **Ferram Aerospace Research** (tested with FAR 0.16.2), detected automatically
 * Works alongside Scatterer, EVE, Parallax, Deferred, Singularity and Kopernicus
-* **In-game settings:** in flight, click the vortex button on the app launcher (or press **Alt+V**) to switch the wingtip vortices and the wing vapor on or off, set the vortex strength and the vapor's density and height from 0 to 200%, switch the vapor back to the legacy particle puffs, or switch the high-altitude contrails on or off and set their strength, length, width and where they start, also from 0 to 200%. 100% is the default look. Choices are saved to `PluginData/settings.cfg` in the mod's folder
+* **In-game settings:** in flight, click the vortex button on the app launcher (or press **Alt+V**). The window has three tabs, Vortices, Vapor and Contrails, each with an on/off switch and sliders from 0 to 200%, where 100% is the default look: strength, sensitivity, length and width for the vortices; density, sensitivity and height for the wing vapor (or switch it back to the legacy particle puffs); strength, length, width and starting altitude for the high-altitude contrails. The Look buttons (Subtle, Default, Cinematic) set the dials together. Choices are saved to `PluginData/settings.cfg` in the mod's folder
 
 <br>
 

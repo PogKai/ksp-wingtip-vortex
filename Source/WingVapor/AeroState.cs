@@ -150,7 +150,6 @@ namespace VortexVapor
     // FARWingAerodynamicModel. FAR is bound by reflection, so it is not a dependency.
     public static class AeroState
     {
-        private static MethodInfo miAeroForce;
         private static Type farWingType;          // ferram4.FARWingAerodynamicModel
         private static FieldInfo fiWorldForce;    // this wing's own aero force, world space, kN
         private static FieldInfo fiShielded;      // FAR stops updating the force while shielded
@@ -162,7 +161,6 @@ namespace VortexVapor
 
         private const float MaxMeshSize = 100f; // metres; anything larger is a culling-defeat bound, not geometry
         private static readonly Dictionary<Part, PartBox> boxes = new Dictionary<Part, PartBox>();
-        private static readonly List<PartAeroState> scratch = new List<PartAeroState>();
 
         public static void ClearCache() { boxes.Clear(); }
 
@@ -300,7 +298,6 @@ namespace VortexVapor
                     if (!asm.GetName().Name.StartsWith("FerramAerospaceResearch")) continue;
                     Type farApi = asm.GetType("FerramAerospaceResearch.FARAPI");
                     if (farApi == null) continue;
-                    miAeroForce = farApi.GetMethod("VesselAerodynamicForce", new[] { typeof(Vessel) });
                     farWingType = asm.GetType("ferram4.FARWingAerodynamicModel");
                     if (farWingType != null)
                     {
@@ -343,10 +340,9 @@ namespace VortexVapor
             return true;
         }
 
-        // Each lifting part's lift and drag; flowDir is the motion through the air.
-        public static List<PartAeroState> Read(Vessel vessel, Vector3 flowDir)
+        // Each lifting part's lift and drag, into the caller's list; flowDir is the motion through the air.
+        public static List<PartAeroState> Read(Vessel vessel, Vector3 flowDir, List<PartAeroState> result)
         {
-            var result = scratch;   // reused every call; callers must not hold it across frames
             result.Clear();
             if (vessel == null || vessel.Parts == null) return result;
             foreach (Part p in vessel.Parts)
@@ -380,15 +376,6 @@ namespace VortexVapor
                 });
             }
             return result;
-        }
-
-        // Whole-vessel force from FARAPI, fuselage included; the vapor uses the per-wing read
-        // instead.
-        public static Vector3 ReadVesselForceFAR(Vessel vessel)
-        {
-            if (!farAvailable || vessel == null) return Vector3.zero;
-            try { return (Vector3)miAeroForce.Invoke(null, new object[] { vessel }); }
-            catch { farAvailable = false; return Vector3.zero; }
         }
     }
 }

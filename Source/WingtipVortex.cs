@@ -10,7 +10,7 @@ using System.Collections.Generic;
 // whole life.
 public class WingtipVortex : MonoBehaviour
 {
-    public const string ModVersion = "2.2.2";
+    public const string ModVersion = "2.3.0";
 
     // The craft this controller draws. Set by the manager immediately after AddComponent, which
     // is before Start() runs.
@@ -116,6 +116,25 @@ public class WingtipVortex : MonoBehaviour
     // surface needs before its vortex shows.
     private List<float> spanRatios = new List<float>();
 
+    // A secondary surface shows by its own measured load per metre of reach, against the wing's.
+    private List<ModuleLiftingSurface> mainLift = new List<ModuleLiftingSurface>();
+    private List<ModuleLiftingSurface> secLift = new List<ModuleLiftingSurface>();
+    private float mainLiftReach = 1f, secLiftReach = 1f;
+    private float foreplaneWingShare = 0.6f;   // of the wing's reach: panels this wide are the wing proper
+    private float foreplaneMinShare = 0.25f;   // of the wing's reach: a smaller forward surface is trim, not a canard
+    private float secLoadMin = 0.05f;    // share of the wing's circulation where it starts to show
+    private float secLoadFull = 0.25f;
+    private float secLoadGate = 1f;
+    // Stacked wings (biplane): tier 0 upper, 1 lower; -1 on every other source. See docs/design-notes.md.
+    private List<int> tiers = new List<int>();
+    private int spawnTier = -1;
+    private bool stacked;
+    private readonly List<ModuleLiftingSurface>[] tierLift = { new List<ModuleLiftingSurface>(), new List<ModuleLiftingSurface>() };
+    private readonly float[] tierArea = { 1f, 1f }, tierSpanFac = { 1f, 1f }, tierShare = { 0.5f, 0.5f };
+    private readonly float[] tierWeight = { 0.5f, 0.5f }, tierIntensity = { 0f, 0f };
+    private float tierLogged = -100f;
+    private float secLoadLogged = -10f;
+
     // Wake tube: a generated mesh, so the section can twist (a TrailRenderer billboards).
     private bool enableRibbonMesh = true;
     private bool ribbonFirstSourceOnly = false;
@@ -159,6 +178,7 @@ public class WingtipVortex : MonoBehaviour
     // over the remainder.
     private float ribbonPeakFraction = 0.45f;   // age at which the tail fade begins
     private float ribbonFadePow = 1.1f;
+    private float contrailPeakFraction = 0.15f;    // a contrail starts thinning this far through its life
 
     // Head ramp: alpha and width rise from near zero over the first ribbonHeadRampFraction of the
     // rope, so it does not start as a full-strength line.
@@ -224,6 +244,18 @@ public class WingtipVortex : MonoBehaviour
     // At full contrailBlend the tail-closing window shrinks to this, so the closure rounds off the
     // tip without cancelling the spread.
     private float contrailEndFade = 0.08f;
+    // A contrail trail builds up from the surface over this much of its age, at any speed.
+    private float contrailHeadSeconds = 0.5f;
+    // Share of the condensation band over which the contrail floor builds up from nothing.
+    private float contrailOnsetBand = 0.25f;
+
+    // Brightness over the tail. A manoeuvre wake holds and then drops; a contrail thins early and
+    // steeply, since the additive draw stays white on a bright sky until alpha is small.
+    float TailFade(float fadeT, float pow, float contrailBlend)
+    {
+        float thin = (1f - fadeT) * (1f - fadeT) * (1f - fadeT);
+        return Mathf.Lerp(1f - Mathf.Pow(fadeT, pow), thin, contrailBlend);
+    }
 
     float ContrailSpread(float ageFrac, float contrailBlend)
     {
@@ -271,9 +303,6 @@ public class WingtipVortex : MonoBehaviour
     // down by the quadratic in span ratio.
     private float secondaryStrengthMin = 0.95f; // strength at the top of the secondary range
 
-    // Use uniform strength and span for secondary sources when enabled.
-    private bool treatSecondariesAsMain = false;
-
     // SOURCE SELECTION thresholds. See FindVortexSources.
     private float minSourceArea = 0.3f;            // rejects trim tabs and greebles
     private float minLateralOffset = 0.3f;         // rejects centre sections and vertical fins
@@ -294,6 +323,29 @@ public class WingtipVortex : MonoBehaviour
     private float refMass = 8f;      // metric tons
     private float refSpan = 16f;     // metres
     private float sizeFactor = 1f;   // refreshed on the bounds timer
+
+    // Span scaling of the wake, flat below the reference span. See docs/design-notes.md.
+    private float spanLifeExponent = 0.65f;
+    private float spanLifeScaleMax = 3f;
+    private float spanLifeScale = 1f;
+    private float visibleCoreSpanFraction = 0.021f;   // tube radius per unit strength, as a share of span
+    private float visibleCoreMax = 2f;                // metres
+    private float spanWidthScale = 1f;
+    // Descent of a wake pair carrying the craft's weight: Gamma / (2*pi*b0), in m/s.
+    private float sinkMin = 0.2f, sinkMax = 4f;
+    private float sinkLevelG = 1.5f;         // full sink up to this load, none at twice it
+    private float sinkSmoothTime = 1f;       // seconds
+    private float groundClearance = 0.15f;   // of b0, kept between a sinking wake and the ground
+
+    // Long-wave (Crow) instability of the tip pair: amplitude seed * exp(growth * t / t0), in b0.
+    private float crowGrowth = 0.8f;        // per characteristic time t0 = 2*pi*b0^2 / Gamma0
+    private float crowRateMax = 1.2f;       // 1/s, so a hard turn does not buckle at once
+    private float crowSeed = 0.015f;        // of b0
+    private float crowCap = 0.25f;          // of b0, where the pair pinches
+    private float crowWavelength = 8f;      // in b0
+    private float crowPinchDim = 0.85f;     // alpha lost at a pinch
+    private float frameCrowRate = 0f;
+    private float frameSink = 0f;
 
     // Onset load scales with rho*V against the reference condition (sea level, 250 m/s).
     private float onsetLoadRef = 3.0f;        // load factor for onset at the reference condition
@@ -406,9 +458,8 @@ public class WingtipVortex : MonoBehaviour
     private float frameTurbRate = 0f;           // coreGrowthRate before coreGrowthEnable
     private float frameBreakT = 1e6f, frameBreakDepth = 0f, frameBreakMode = 0f;
 
-    // Wake sink: nudges every existing trail vertex down on each tick, a uniform sink rate. 0
-    // disables.
-    private float trailSinkRate = 1.2f;      // m/s at the young end; ~300 ft/min. 0f disables.
+    // Wake sink switch for trail-renderer wakes: each tick moves every trail vertex down at frameSink. 0 disables.
+    private float trailSinkRate = 1.2f;
     private float sinkAgeFalloff = 0.35f;    // rate multiplier at the oldest end ("slowing as they age")
 
     // 0 applies the sink every frame; batching it teleports the trail and detaches it from the tip.
@@ -555,6 +606,15 @@ public class WingtipVortex : MonoBehaviour
         return false;
     }
 
+    // A hinged part with every control axis ignored and not deployed is used as fixed structure.
+    internal static bool IsLiveControl(Part p)
+    {
+        if (!IsControlPart(p)) return false;
+        foreach (PartModule m in p.Modules)
+            if (m is ModuleControlSurface cs && cs.ignorePitch && cs.ignoreRoll && cs.ignoreYaw && !cs.deploy) return false;
+        return true;
+    }
+
     internal static bool IsAeroSurface(Part p) { return IsLiftPart(p) || IsControlPart(p); }
 
     // Stock airbrakes are ModuleAeroSurface, a ModuleControlSurface subclass, and shed no tip
@@ -611,8 +671,6 @@ public class WingtipVortex : MonoBehaviour
     private float staleCheckTimer = 0f;
     private const float staleCheckInterval = 0.5f;
 
-    // Skips vertically-launched craft entirely. Decided once, at first detection, on the pad.
-    private bool skipVerticalLaunchers = false;
     private float rocketNoseUpDot = 0.85f;
 
     // Slenderness (length over width, from part positions) separates rockets from aircraft: the MiG
@@ -624,22 +682,16 @@ public class WingtipVortex : MonoBehaviour
     private bool rocketUseLineMode = false;
     private int verticalLauncher = -1;   // -1 unknown, 0 no, 1 yes
 
-    // Rocket fins: the lowest lifting surfaces, one vortex each, up to four, offset radially.
+    // Rocket fins: the lowest lifting surfaces, one vortex each, up to rocketFinCap, offset radially.
+    private int rocketFinCap = 8;
     private float finBandFraction = 0.12f;   // how far up from the aft-most surface still counts
     private float finBandMin = 1.5f;         // ...with a floor, for short stacks
     private float minRadialOffset = 0.25f;   // a fin has to actually stick out of the fuselage
-
-    // Rocket fins use the trail/line renderers, not the tube, which assumes roughly steady flight.
-    private bool rocketUseRibbons = false;
 
     // Shutdown time constant shared by both renderers, so they fade together on leaving the
     // atmosphere.
     private float wakeShutdownTau = 0.5f;   // seconds
 
-    // Sector selection by angle about the roll axis; logged, used only with useSectorSelection.
-    private bool useSectorSelection = false;
-    private float sectorGapDeg = 40f;
-    private int sectorSourceCap = 6;   // performance clamp, not an aerodynamic rule
 
     IEnumerator Start()
     {
@@ -694,6 +746,7 @@ public class WingtipVortex : MonoBehaviour
             if (vessel != null && vessel.loaded && !vessel.packed && vessel.LandedOrSplashed)
             {
                 Log("confirmation re-detect (still on the ground)");
+                structureDirty = true;
                 ClearSources();
                 ComputeVesselBounds();
                 FindVortexSources();
@@ -710,6 +763,7 @@ public class WingtipVortex : MonoBehaviour
     // Aft surfaces seen on an intact craft, by part flightID. A stabiliser or elevator never carries a vortex,
     // not on a fresh controller after the wing is gone and not on a tail section that broke off.
     static readonly HashSet<uint> tailParts = new HashSet<uint>();
+    internal static void ForgetTailParts() { tailParts.Clear(); }
     // With no memory yet, surfaces in the aft quarter of the craft are tail unless nothing else is left on that side.
     const float TailZoneShare = 0.25f;
 
@@ -756,8 +810,8 @@ public class WingtipVortex : MonoBehaviour
 
     // Part loss: check the anchors on the next few frames instead of waiting for the timer.
     private int staleBurst = 0;
-    void OnStructureChanged(Part p) { if (p != null && p.vessel == vessel) staleBurst = 10; }
-    void OnVesselModified(Vessel v) { if (v == vessel) staleBurst = 10; }
+    void OnStructureChanged(Part p) { if (p != null && p.vessel == vessel) { staleBurst = 10; structureDirty = true; } }
+    void OnVesselModified(Vessel v) { if (v == vessel) { staleBurst = 10; structureDirty = true; } }
 
     void ClearSources(bool fadeWakes = false)
     {
@@ -775,7 +829,9 @@ public class WingtipVortex : MonoBehaviour
         ribbons.Clear(); trailObjs.Clear(); anchors.Clear();
         anchorRoots.Clear(); anchorRootOffsets.Clear(); anchorParts.Clear(); anchorPartRots.Clear();
         trails.Clear(); lines.Clear();
-        strengths.Clear(); spanRatios.Clear();
+        strengths.Clear(); spanRatios.Clear(); tiers.Clear();
+        stacked = false; tierLift[0].Clear(); tierLift[1].Clear(); tierIntensity[0] = tierIntensity[1] = 0f;
+        mainLift.Clear(); secLift.Clear(); secLoadGate = 1f;
         lineHistory.Clear();
         trailWasActive.Clear(); lineWasActive.Clear();
         lastFlows.Clear(); lastAnchorPositions.Clear();
@@ -1092,6 +1148,26 @@ public class WingtipVortex : MonoBehaviour
         return any;
     }
 
+    // A part's own renderers (not an attached child part's), inactive ones included. Kept until the
+    // craft's structure changes, and for RendererCacheLife at most, as mods add renderers late.
+    private readonly Dictionary<Part, List<Renderer>> ownRenderers = new Dictionary<Part, List<Renderer>>();
+    private const float RendererCacheLife = 10f;   // seconds
+    private float renderersCachedAt;
+    private bool structureDirty = true;
+    private int modulesPartCount = -1;
+
+    List<Renderer> OwnRenderers(Part p)
+    {
+        List<Renderer> own;
+        if (ownRenderers.TryGetValue(p, out own)) return own;
+        own = new List<Renderer>();
+        var all = p.GetComponentsInChildren<Renderer>(true);
+        for (int i = 0; i < all.Length; i++)
+            if (all[i] != null && all[i].GetComponentInParent<Part>() == p) own.Add(all[i]);
+        ownRenderers[p] = own;
+        return own;
+    }
+
     // Renderer bounds for one part with non-part geometry rejected; `accepted` collects the
     // renderers that passed.
     bool TryGetPartBounds(Part p, out Bounds bounds, List<Renderer> accepted = null)
@@ -1102,15 +1178,15 @@ public class WingtipVortex : MonoBehaviour
         Bounds colB;
         bool hasCol = TryGetColliderBounds(p, out colB);
 
-        var rends = p.GetComponentsInChildren<Renderer>(false);
+        var rends = OwnRenderers(p);
         bool any = false;
-        for (int i = 0; i < rends.Length; i++)
+        for (int i = 0; i < rends.Count; i++)
         {
             var r = rends[i];
             if (r == null) continue;
 
-            // Belongs to an attached child part, or hidden (B9 procedural wings keep template meshes).
-            if (r.GetComponentInParent<Part>() != p || !r.enabled) continue;
+            // Hidden (B9 procedural wings keep template meshes); tested live, the list is cached.
+            if (!r.enabled || !r.gameObject.activeInHierarchy) continue;
 
             // Wake geometry: a TrailRenderer's bounds cover its whole trail.
             if (r is TrailRenderer || r is LineRenderer || r is ParticleSystemRenderer) continue;
@@ -1158,10 +1234,20 @@ public class WingtipVortex : MonoBehaviour
         lateralScratch.Clear();
         Bounds wb;
         if (!TryGetPartBounds(p, out wb, lateralScratch)) return;
-        Vector3 origin = vesselTransform.position, right = vesselTransform.right;
-        for (int i = 0; i < lateralScratch.Count; i++)
+        LateralRange(lateralScratch, ref lo, ref hi, exact);
+    }
+
+    void LateralRange(List<Renderer> accepted, ref float lo, ref float hi, bool exact)
+    {
+        AxisRange(accepted, vesselTransform.right, ref lo, ref hi, exact);
+    }
+
+    void AxisRange(List<Renderer> accepted, Vector3 right, ref float lo, ref float hi, bool exact)
+    {
+        Vector3 origin = vesselTransform.position;
+        for (int i = 0; i < accepted.Count; i++)
         {
-            Renderer r = lateralScratch[i];
+            Renderer r = accepted[i];
             MeshFilter mf = r is MeshRenderer ? r.GetComponent<MeshFilter>() : null;
             if (exact && mf != null && mf.sharedMesh != null && mf.sharedMesh.isReadable)
             {
@@ -1216,8 +1302,16 @@ public class WingtipVortex : MonoBehaviour
 
     void ComputeVesselBounds()
     {
+        if (structureDirty || Time.time - renderersCachedAt > RendererCacheLife)
+        {
+            ownRenderers.Clear();
+            renderersCachedAt = Time.time;
+        }
+
+        // Size, and span and mass at the throttled cadence, clamped as a last defence.
         vesselBounds = new Bounds(vesselTransform.position, Vector3.zero);
         bool initialized = false;
+        float latLo = float.MaxValue, latHi = float.MinValue;
         foreach (var part in vessel.parts)
         {
             if (part == null) continue;
@@ -1225,38 +1319,44 @@ public class WingtipVortex : MonoBehaviour
             // The part origin always counts, so the measurement is never empty.
             if (!initialized) { vesselBounds = new Bounds(part.transform.position, Vector3.zero); initialized = true; }
             else vesselBounds.Encapsulate(part.transform.position);
-
-            Bounds pb;
-            if (TryGetPartBounds(part, out pb)) vesselBounds.Encapsulate(pb);
-        }
-        vesselSize = Mathf.Clamp(vesselBounds.size.magnitude, 0.1f, 1000f);
-
-        // Span and mass at the throttled cadence, clamped as a last defence.
-        float latLo = float.MaxValue, latHi = float.MinValue;
-        foreach (var part in vessel.parts)
-        {
-            if (part == null) continue;
             float x = Vector3.Dot(part.transform.position - vesselTransform.position, vesselTransform.right);
             if (x < latLo) latLo = x;
             if (x > latHi) latHi = x;
-            PartLateralRange(part, ref latLo, ref latHi);
+
+            Bounds pb;
+            lateralScratch.Clear();
+            if (!TryGetPartBounds(part, out pb, lateralScratch)) continue;
+            vesselBounds.Encapsulate(pb);
+            LateralRange(lateralScratch, ref latLo, ref latHi, false);
         }
+        vesselSize = Mathf.Clamp(vesselBounds.size.magnitude, 0.1f, 1000f);
         vesselSpan = Mathf.Clamp(latHi > latLo ? latHi - latLo : 0f, 1f, 500f);
         vesselMassTons = Mathf.Max(vessel.GetTotalMass(), 0.001f);
         float sizeRatio = (vesselMassTons / vesselSpan) / (refMass / refSpan);
         sizeFactor = (2f * sizeRatio) / (1f + Mathf.Max(sizeRatio, 0f));
+        spanLifeScale = Mathf.Clamp(Mathf.Pow(vesselSpan / refSpan, spanLifeExponent), 1f, spanLifeScaleMax);
+        float rNorm = Mathf.Clamp(vesselSize / 30f, 0.2f, 1f);
+        spanWidthScale = Mathf.Min(Mathf.Max(1f + Mathf.Pow(rNorm, 2.2f) * 2.0f,
+                                             visibleCoreSpanFraction * vesselSpan / ribbonRadiusScale),
+                                   visibleCoreMax / ribbonRadiusScale);
 
         if (!boundsLogged)
         {
             boundsLogged = true;
             Log($"measured: span={vesselSpan:F1}m "
-                      + $"size={vesselSize:F1}m mass={vesselMassTons:F1}t sizeFactor={sizeFactor:F2}");
+                      + $"size={vesselSize:F1}m mass={vesselMassTons:F1}t sizeFactor={sizeFactor:F2} "
+                      + $"width x{spanWidthScale:F2} life x{spanLifeScale:F2}");
         }
 
         // ModuleControlSurface derives from ModuleLiftingSurface, so this catches canards and
         // elevons too.
-        liftSurfaces = vessel.FindPartModulesImplementing<ModuleLiftingSurface>();
-        FARBridge.FindWings(vessel, farWings);
+        if (structureDirty || vessel.parts.Count != modulesPartCount)
+        {
+            modulesPartCount = vessel.parts.Count;
+            liftSurfaces = vessel.FindPartModulesImplementing<ModuleLiftingSurface>();
+            FARBridge.FindWings(vessel, farWings);
+        }
+        structureDirty = false;
         gravityAccel = Mathf.Max((float)FlightGlobals.getGeeForceAtPosition(vessel.CoM).magnitude, 0.01f);
     }
 
@@ -1267,8 +1367,9 @@ public class WingtipVortex : MonoBehaviour
         // against it.
         ComputeVesselAxes();
 
-        Log("=== AERO INVENTORY ===");
-        foreach (Part p in vessel.parts)
+        bool verbose = VortexVapor.WingVaporAddon.Verbose;
+        if (verbose) Log("=== AERO INVENTORY ===");
+        if (verbose) foreach (Part p in vessel.parts)
         {
             if (p == null) continue;
             bool hasLift = IsLiftPart(p);
@@ -1280,20 +1381,7 @@ public class WingtipVortex : MonoBehaviour
             float ai = TryGetPartBounds(p, out ib) ? ib.size.x * ib.size.z : 0f;
             Log($"AERO part={p.name} fwd={lp.z:F2} lat={lp.x:F2} vert={lp.y:F2} area={ai:F2} lift={hasLift} ctrl={hasCtrl}");
         }
-        Log("=== END INVENTORY ===");
-
-        // Sectors are computed and logged for every craft; used only when useSectorSelection is
-        // set.
-        List<AeroCandidate> radialPool = GatherCandidates(true);
-        List<List<AeroCandidate>> sectors = BuildSectors(radialPool);
-        LogSectors(radialPool, sectors);
-
-        if (useSectorSelection)
-        {
-            FindSourcesBySector(radialPool, sectors);
-            Log($"{trails.Count} vortex source(s) created (sector pass)");
-            return;
-        }
+        if (verbose) Log("=== END INVENTORY ===");
 
         // Evaluated on every detection. Slenderness is geometric, so it holds in flight; the
         // nose-up term only adds a yes on the pad, for a stubby rocket.
@@ -1313,17 +1401,12 @@ public class WingtipVortex : MonoBehaviour
         }
         if (verticalLauncher == 1)
         {
-            if (skipVerticalLaunchers)
-            {
-                Log("vertical launcher — skipped by skipVerticalLaunchers");
-                return;
-            }
             FindRocketFinSources();
             return;
         }
 
         // Candidate gathering
-        List<AeroCandidate> pool = GatherCandidates(false);
+        List<AeroCandidate> pool = GatherCandidates();
 
         if (pool.Count == 0)
         {
@@ -1369,6 +1452,14 @@ public class WingtipVortex : MonoBehaviour
         // Assembly: everything physically continuous with those winners.
         HashSet<Part> mainAssembly = BuildAssembly(pool, mainLeft, mainRight);
         Log($"main assembly = {mainAssembly.Count} part(s)");
+
+        // Stacked wings: a second wing above or below the first sheds its own tip pair.
+        AeroCandidate[] tierLeft = new AeroCandidate[2], tierRight = new AeroCandidate[2];
+        HashSet<Part>[] tierSets = null;
+        if (!keepOriginal || wasStacked)
+            tierSets = FindStack(pool, mainPool, mainLeft, mainRight, keepOriginal, mainAssembly, tierLeft, tierRight);
+        stacked = tierSets != null;
+        if (!keepOriginal) wasStacked = stacked;
 
         // Longitudinal span of the main wing: a panel the flood fill missed must still sit clear of
         // the wing's chord to count as separate.
@@ -1418,6 +1509,12 @@ public class WingtipVortex : MonoBehaviour
             stationName = "AFT (tandem-scale)";
             foreach (var c in aftSec) tailParts.Remove(c.part.flightID);
         }
+        else if (axLengthSigned && !keepOriginal && JoinedForeplane(pool, mainAssembly, mainExt) is List<AeroCandidate> lobe)
+        {
+            station = lobe;
+            stationName = "FORE (joined to the wing)";
+            foreach (var c in lobe) mainAssembly.Remove(c.part);
+        }
         else if (aftSec.Count > 0)
         {
             float pct = (aftSec[0].extremity / Mathf.Max(mainExt, 0.01f)) * 100f;
@@ -1438,9 +1535,31 @@ public class WingtipVortex : MonoBehaviour
             Log("no secondary surface qualified");
         }
 
+        CollectLift(mainAssembly, mainLift);
+        if (secAssembly != null) CollectLift(secAssembly, secLift);
+        mainLiftReach = Mathf.Max(mainExt, 0.1f);
+        secLiftReach = Mathf.Max(Mathf.Max(secLeft != null ? secLeft.extremity : 0f, secRight != null ? secRight.extremity : 0f), 0.1f);
+
         // Spawn: at most one per slot.
-        bool okML = SpawnSlot(pool, mainLeft, mainAssembly, false, 1f, "MAIN LEFT");
-        bool okMR = SpawnSlot(pool, mainRight, mainAssembly, true, 1f, "MAIN RIGHT");
+        bool okML, okMR;
+        if (stacked)
+        {
+            okML = okMR = true;   // no mirrored fallback on a stack
+            string[] names = { "UPPER", "LOWER" };
+            for (int k = 0; k < 2; k++)
+            {
+                CollectLift(tierSets[k], tierLift[k]);
+                spawnTier = k;
+                SpawnSlot(pool, tierLeft[k], tierSets[k], false, 1f, names[k] + " LEFT");
+                SpawnSlot(pool, tierRight[k], tierSets[k], true, 1f, names[k] + " RIGHT");
+            }
+            spawnTier = -1;
+        }
+        else
+        {
+            okML = SpawnSlot(pool, mainLeft, mainAssembly, false, 1f, "MAIN LEFT");
+            okMR = SpawnSlot(pool, mainRight, mainAssembly, true, 1f, "MAIN RIGHT");
+        }
 
         // Symmetry fallback: mirror the surviving side's tip across the centreline.
         // (not after a loss: a broken wing leaves its side bare)
@@ -1460,19 +1579,9 @@ public class WingtipVortex : MonoBehaviour
         float strL = SecondaryStrength(ratioL);
         float strR = SecondaryStrength(ratioR);
 
-        if (treatSecondariesAsMain)
-        {
-            strL = strR = 1f;
-            ratioL = ratioR = 1f;
-        }
-
         if (secLeft != null || secRight != null)
         {
-            if (treatSecondariesAsMain)
-                Log("treatSecondariesAsMain: secondaries forced to strength 1.00, "
-                          + "span ratio 1.00 — no secondary gate at all");
-            else
-                Log($"secondary onset L={SecondaryOnsetMult(ratioL):F2}x R={SecondaryOnsetMult(ratioR):F2}x "
+            Log($"secondary onset L={SecondaryOnsetMult(ratioL):F2}x R={SecondaryOnsetMult(ratioR):F2}x "
                           + $"of the main wing ({onsetLoadRef * SecondaryOnsetMult(ratioL):F1} g at the reference condition)");
             Log($"secondary strength L={strL:F2} R={strR:F2} "
                       + $"(tip-likeness L={MainLikeness(ratioL):F2} R={MainLikeness(ratioR):F2})");
@@ -1486,7 +1595,217 @@ public class WingtipVortex : MonoBehaviour
         if (!okSR && okSL && secLeft != null)
             AddWingVortex(secLeft.part, true, strL, true, secAssembly, ratioL);
 
-        Log($"{trails.Count} vortex source(s) created (hard cap 4)");
+        Log($"{trails.Count} vortex source(s) created");
+    }
+
+    // Stacked-wing thresholds; see docs/design-notes.md.
+    const float StackSpanRatio = 0.55f, StackChordOverlap = 0.45f, StackLateralOverlap = 0.5f;
+    const float StackGapMin = 0.35f, StackGapSpanShare = 0.04f, StackGapChordShare = 0.18f;
+    bool wasStacked;
+
+    // A part on a moving branch (servo, hinge, rotor): never a fixed wing tier.
+    static bool Articulated(Part p)
+    {
+        for (Part q = p; q != null; q = q.parent)
+            foreach (PartModule m in q.Modules)
+            {
+                string n = m.moduleName ?? "";
+                if (n.Contains("Servo") || n.Contains("Rotor")) return true;
+            }
+        return false;
+    }
+
+    void MeasureBox(AeroCandidate c)
+    {
+        if (c.measured) return;
+        c.measured = true;
+        lateralScratch.Clear();
+        Bounds wb;
+        float xl = float.MaxValue, xh = float.MinValue, yl = float.MaxValue, yh = float.MinValue;
+        if (TryGetPartBounds(c.part, out wb, lateralScratch))
+        {
+            AxisRange(lateralScratch, axLateral, ref xl, ref xh, true);
+            AxisRange(lateralScratch, axVert, ref yl, ref yh, true);
+        }
+        if (xh < xl || yh < yl)
+        {
+            Vector3 rel = c.bounds.center - vesselTransform.position;
+            float x = Vector3.Dot(rel, axLateral), y = Vector3.Dot(rel, axVert);
+            float ex = ExtentAlong(c.bounds, axLateral), ey = ExtentAlong(c.bounds, axVert);
+            xl = x - ex; xh = x + ex; yl = y - ey; yh = y + ey;
+        }
+        c.xLo = xl; c.xHi = xh; c.yLo = yl; c.yHi = yh;
+    }
+
+    static float Overlap(float aLo, float aHi, float bLo, float bHi)
+    {
+        return Mathf.Max(0f, Mathf.Min(aHi, bHi) - Mathf.Max(aLo, bLo));
+    }
+
+    // The fixed wing standing clear above or below `main` over the same span and chord, or null.
+    AeroCandidate StackPartner(List<AeroCandidate> sorted, AeroCandidate main)
+    {
+        if (main == null || !IsLiftPart(main.part) || IsControlPart(main.part) || Articulated(main.part)) return null;
+        MeasureBox(main);
+        for (int i = 0; i < sorted.Count; i++)
+        {
+            var c = sorted[i];
+            if (c == main || c.isLeft != main.isLeft) continue;
+            if (c.extremity < main.extremity * StackSpanRatio) break;   // sorted by reach
+            if (!IsLiftPart(c.part) || IsControlPart(c.part) || Articulated(c.part)) continue;
+            float chordA = main.zHi - main.zLo, chordB = c.zHi - c.zLo;
+            if (Overlap(main.zLo, main.zHi, c.zLo, c.zHi) < StackChordOverlap * Mathf.Max(chordA, chordB)) continue;
+            MeasureBox(c);
+            float widthMin = Mathf.Min(main.xHi - main.xLo, c.xHi - c.xLo);
+            if (Overlap(main.xLo, main.xHi, c.xLo, c.xHi) < StackLateralOverlap * widthMin) continue;
+            float gap = Mathf.Max(c.yLo - main.yHi, main.yLo - c.yHi);
+            float need = Mathf.Max(StackGapMin, Mathf.Max(StackGapSpanShare * vesselSpan,
+                                                          StackGapChordShare * Mathf.Min(chordA, chordB)));
+            if (gap < need) continue;
+            return c;
+        }
+        return null;
+    }
+
+    // Two open wing tiers, one above the other on both sides: fills the tier winners (0 upper, 1 lower)
+    // and returns each tier's parts, or null. After a loss one side may stand alone.
+    HashSet<Part>[] FindStack(List<AeroCandidate> pool, List<AeroCandidate> mainPool, AeroCandidate mainLeft,
+                              AeroCandidate mainRight, bool afterLoss, HashSet<Part> mainAssembly,
+                              AeroCandidate[] tierLeft, AeroCandidate[] tierRight)
+    {
+        AeroCandidate pL = StackPartner(mainPool, mainLeft), pR = StackPartner(mainPool, mainRight);
+        if (pL == null && pR == null) return null;
+        if (!afterLoss && (pL == null || pR == null)) return null;
+
+        float yUp = 0f, yLo = 0f, gapSum = 0f; int n = 0;
+        if (pL != null) n += Order(mainLeft, pL, tierLeft, ref yUp, ref yLo, ref gapSum);
+        if (pR != null) n += Order(mainRight, pR, tierRight, ref yUp, ref yLo, ref gapSum);
+        yUp /= n; yLo /= n;
+        float gap = gapSum / n;
+
+        // Both sides must agree on where the two tiers are.
+        if (pL != null && pR != null
+            && (Mathf.Abs(MidY(tierLeft[0]) - MidY(tierRight[0])) > gap * 0.5f
+                || Mathf.Abs(MidY(tierLeft[1]) - MidY(tierRight[1])) > gap * 0.5f)) return null;
+
+        if (afterLoss)
+        {
+            // A side with no partner keeps its one wing, in the tier its height puts it in.
+            if (pL == null && mainLeft != null) { MeasureBox(mainLeft); tierLeft[Mathf.Abs(MidY(mainLeft) - yUp) <= Mathf.Abs(MidY(mainLeft) - yLo) ? 0 : 1] = mainLeft; }
+            if (pR == null && mainRight != null) { MeasureBox(mainRight); tierRight[Mathf.Abs(MidY(mainRight) - yUp) <= Mathf.Abs(MidY(mainRight) - yLo) ? 0 : 1] = mainRight; }
+        }
+
+        if (pL != null) mainAssembly.Add(pL.part);
+        if (pR != null) mainAssembly.Add(pR.part);
+        Flood(pool, mainAssembly);
+
+        var sets = new[] { new HashSet<Part>(), new HashSet<Part>() };
+        float[] reach = { 0f, 0f };
+        tierArea[0] = tierArea[1] = 0f;
+        foreach (var c in pool)
+        {
+            if (!mainAssembly.Contains(c.part)) continue;
+            float y = Vector3.Dot(c.bounds.center - vesselTransform.position, axVert);
+            int k = Mathf.Abs(y - yUp) <= Mathf.Abs(y - yLo) ? 0 : 1;
+            sets[k].Add(c.part);
+            if (IsLiftPart(c.part) && !IsControlPart(c.part))
+                tierArea[k] += ExtentAlong(c.bounds, axLateral) * ExtentAlong(c.bounds, axLength) * 4f;
+            reach[k] = Mathf.Max(reach[k], c.extremity);
+        }
+        float widest = Mathf.Max(reach[0], reach[1]);
+        for (int k = 0; k < 2; k++)
+        {
+            float r = widest / Mathf.Max(reach[k], 0.1f);
+            tierSpanFac[k] = r * r;
+            tierShare[k] = tierArea[k] / Mathf.Max(tierArea[0] + tierArea[1], 0.01f);
+        }
+        Log($"stacked wings: gap {gap:F2} m, upper reach {reach[0]:F2} m ({sets[0].Count} part(s)), "
+            + $"lower reach {reach[1]:F2} m ({sets[1].Count} part(s)), area share {tierShare[0]:F2}/{tierShare[1]:F2}");
+        return sets;
+    }
+
+    static float MidY(AeroCandidate c) { return 0.5f * (c.yLo + c.yHi); }
+
+    int Order(AeroCandidate a, AeroCandidate b, AeroCandidate[] tier, ref float yUp, ref float yLo, ref float gapSum)
+    {
+        bool aUp = MidY(a) >= MidY(b);
+        tier[0] = aUp ? a : b; tier[1] = aUp ? b : a;
+        yUp += MidY(tier[0]); yLo += MidY(tier[1]);
+        gapSum += tier[0].yLo - tier[1].yHi;
+        return 1;
+    }
+
+    // Each tier's share of the stack's lift, its onset from its own circulation, and its share of the
+    // brightness.
+    void UpdateTiers(float g, float gOnset, float onsetSpan, float flyingGate, float dt)
+    {
+        Vector3 up = Vector3.zero, lo = Vector3.zero;
+        for (int i = 0; i < tierLift[0].Count; i++) if (tierLift[0][i] != null) up += tierLift[0][i].liftForce;
+        for (int i = 0; i < tierLift[1].Count; i++) if (tierLift[1][i] != null) lo += tierLift[1][i].liftForce;
+        Vector3 total = up + lo;
+        float sq = total.sqrMagnitude;
+        float areaSum = Mathf.Max(tierArea[0] + tierArea[1], 0.01f);
+        float blend = 1f - Mathf.Exp(-dt / liftSmoothTime);
+        float circSum = 0f;
+        for (int k = 0; k < 2; k++)
+        {
+            float share = (!FARBridge.Available && sq > 0.0001f)
+                ? Mathf.Clamp01(Vector3.Dot(k == 0 ? up : lo, total) / sq)
+                : tierArea[k] / areaSum;
+            tierShare[k] = Mathf.Lerp(tierShare[k], share, blend);
+            circSum += tierShare[k] * Mathf.Sqrt(tierSpanFac[k]);
+        }
+        for (int k = 0; k < 2; k++)
+        {
+            tierWeight[k] = circSum > 0.0001f ? tierShare[k] * Mathf.Sqrt(tierSpanFac[k]) / circSum : 0.5f;
+            float target = flyingGate * Mathf.Clamp01((g * tierShare[k] * tierSpanFac[k] - gOnset) / Mathf.Max(onsetSpan, 0.01f));
+            tierIntensity[k] = Mathf.MoveTowards(tierIntensity[k], target,
+                                                 (target > tierIntensity[k] ? buildSpeed : decaySpeed) * dt);
+        }
+        if (VortexVapor.WingVaporAddon.Verbose && Time.time - tierLogged > 3f && g > 1.5f)
+        {
+            tierLogged = Time.time;
+            Log($"stack load: g={g:F2} share={tierShare[0]:F2}/{tierShare[1]:F2} weight={tierWeight[0]:F2}/{tierWeight[1]:F2} "
+                + $"intensity={tierIntensity[0]:F2}/{tierIntensity[1]:F2} onset={gOnset:F2}g");
+        }
+    }
+
+    // A canard built onto the wing: hinged surfaces of the main assembly whose centre stands forward
+    // of the leading edge of the wing's wide panels. See docs/design-notes.md.
+    List<AeroCandidate> JoinedForeplane(List<AeroCandidate> pool, HashSet<Part> mainAssembly, float mainExt)
+    {
+        float wingFront = float.MinValue;
+        foreach (var c in pool)
+            if (mainAssembly.Contains(c.part) && c.extremity >= mainExt * foreplaneWingShare && c.zHi > wingFront) wingFront = c.zHi;
+        if (wingFront == float.MinValue) return null;
+        List<AeroCandidate> lobe = pool.FindAll(c => mainAssembly.Contains(c.part) && c.z > wingFront && IsLiveControl(c.part));
+        if (lobe.Count == 0) return null;
+        float reach = 0f;
+        foreach (var c in lobe) reach = Mathf.Max(reach, c.extremity);
+        Log($"forward hinged surface on the wing: reach {reach:F2} m of {mainExt:F2} m, centre past the wing front at z={wingFront:F2}");
+        if (reach < mainExt * foreplaneMinShare || reach >= mainExt * aftSecondarySpanRatio) return null;
+        return lobe;
+    }
+
+    void CollectLift(HashSet<Part> assembly, List<ModuleLiftingSurface> into)
+    {
+        into.Clear();
+        foreach (Part p in assembly)
+            if (p != null) into.AddRange(p.FindModulesImplementing<ModuleLiftingSurface>());
+    }
+
+    // 0..1: the secondary's circulation (lift per metre of reach) as a share of the wing's,
+    // counted only where it lifts the same way as the wing.
+    float SecondaryLoad()
+    {
+        if (FARBridge.Available || secLift.Count == 0 || mainLift.Count == 0) return 1f;
+        Vector3 main = Vector3.zero, sec = Vector3.zero;
+        for (int i = 0; i < mainLift.Count; i++) if (mainLift[i] != null) main += mainLift[i].liftForce;
+        for (int i = 0; i < secLift.Count; i++) if (secLift[i] != null) sec += secLift[i].liftForce;
+        float mainMag = main.magnitude;
+        if (mainMag < 0.01f) return 0f;
+        float share = (Vector3.Dot(sec, main) / mainMag / secLiftReach) / (mainMag / mainLiftReach);
+        return Mathf.SmoothStep(0f, 1f, (share - secLoadMin) / Mathf.Max(secLoadFull - secLoadMin, 0.001f));
     }
 
     // How much of a wingtip this surface is, from the share of the widest span it reaches,
@@ -1550,11 +1869,11 @@ public class WingtipVortex : MonoBehaviour
         for (int i = 0; i < fins.Count; i++)
             if (finZ[i] <= lowestZ + band) keep.Add(i);
 
-        // Furthest-reaching first, so the cap of four keeps the biggest.
+        // Furthest-reaching first, so the cap keeps the biggest.
         keep.Sort((a, b2) => finR[b2].CompareTo(finR[a]));
 
         int made = 0;
-        for (int k = 0; k < keep.Count && made < 4; k++)
+        for (int k = 0; k < keep.Count && made < rocketFinCap; k++)
         {
             int i = keep[k];
             Vector3 tip;
@@ -1566,7 +1885,7 @@ public class WingtipVortex : MonoBehaviour
 
             // Fins use tubes. The inward displacement scales with source strength, and a tube
             // source never hands over to line mode, which avoids the abrupt cut-off on ascent.
-            if (AddSourceAtAnchor(a.transform, 1f, 1f, !rocketUseRibbons))
+            if (AddSourceAtAnchor(a.transform, 1f, 1f, true))
             {
                 made++;
                 Log($"ROCKET FIN part={fins[i].name} radial={finR[i]:F2} z={finZ[i]:F2}");
@@ -1600,7 +1919,19 @@ public class WingtipVortex : MonoBehaviour
             }
             float cut = lo + TailZoneShare * (hi - lo);
             bool aheadL = pool.Exists(c => c.isLeft && c.z >= cut), aheadR = pool.Exists(c => !c.isLeft && c.z >= cut);
-            var tail = pool.FindAll(c => c.z < cut && (c.isLeft ? aheadL : aheadR));
+            // An aft panel joined to the surfaces ahead and reaching further out than they do is the
+            // wing's outer panel, not a tail. See docs/design-notes.md.
+            float reachL = 0f, reachR = 0f;
+            HashSet<Part> joined = new HashSet<Part>();
+            foreach (var c in pool)
+            {
+                if (c.z < cut) continue;
+                joined.Add(c.part);
+                if (c.isLeft) reachL = Mathf.Max(reachL, c.extremity); else reachR = Mathf.Max(reachR, c.extremity);
+            }
+            Flood(pool, joined);
+            var tail = pool.FindAll(c => c.z < cut && (c.isLeft ? aheadL : aheadR)
+                                         && !(joined.Contains(c.part) && c.extremity >= (c.isLeft ? reachL : reachR)));
             foreach (var c in tail) { tailParts.Add(c.part.flightID); excludedNames.Add(c.part.name + "@" + c.z.ToString("F1")); }
             pool.RemoveAll(c => tail.Contains(c));
         }
@@ -1608,7 +1939,7 @@ public class WingtipVortex : MonoBehaviour
         if (pool.Count < before && excludedNames.Count > 0) Log("  tail: " + string.Join(", ", excludedNames.ToArray()));
     }
 
-    List<AeroCandidate> GatherCandidates(bool radialGate)
+    List<AeroCandidate> GatherCandidates()
     {
         List<AeroCandidate> pool = new List<AeroCandidate>();
         foreach (Part p in vessel.parts)
@@ -1630,160 +1961,15 @@ public class WingtipVortex : MonoBehaviour
             // inboard attach node. World-space dots, so values match the live path exactly.
             Vector3 rel = b.center - vesselTransform.position;
             float cProj = Vector3.Dot(rel, axLateral);
-            float vProj = Vector3.Dot(rel, axVert);
-            float radial = Mathf.Sqrt(cProj * cProj + vProj * vProj);
-
-            if (radialGate) { if (radial < minRadialOffset) continue; }
-            else { if (Mathf.Abs(cProj) < minLateralOffset) continue; }   // centre sections, fins
+            if (Mathf.Abs(cProj) < minLateralOffset) continue;   // centre sections, fins
 
             float ext = LateralReach(p, b);
             float zc = Vector3.Dot(b.center - vesselTransform.position, axLength);
             float halfZ = ExtentAlong(b, axLength);
-            float th = Mathf.Atan2(vProj, cProj) * Mathf.Rad2Deg;
 
-            pool.Add(new AeroCandidate(p, b, cProj < 0f, ext, zc, halfZ, radial, th));
+            pool.Add(new AeroCandidate(p, b, cProj < 0f, ext, zc, halfZ));
         }
         return pool;
-    }
-
-    // Cluster by angle about the roll axis, a new sector at each gap over sectorGapDeg.
-    List<List<AeroCandidate>> BuildSectors(List<AeroCandidate> pool)
-    {
-        List<List<AeroCandidate>> sectors = new List<List<AeroCandidate>>();
-        if (pool.Count == 0) return sectors;
-
-        List<AeroCandidate> byAngle = new List<AeroCandidate>(pool);
-        byAngle.Sort((a, b) => a.theta.CompareTo(b.theta));
-
-        // Start the walk after the widest gap.
-        int cut = 0;
-        float widest = -1f;
-        for (int i = 0; i < byAngle.Count; i++)
-        {
-            int prev = (i - 1 + byAngle.Count) % byAngle.Count;
-            float gap = byAngle[i].theta - byAngle[prev].theta;
-            while (gap < 0f) gap += 360f;
-            if (gap > widest) { widest = gap; cut = i; }
-        }
-
-        List<AeroCandidate> cur = new List<AeroCandidate>();
-        for (int k = 0; k < byAngle.Count; k++)
-        {
-            var c = byAngle[(cut + k) % byAngle.Count];
-            if (cur.Count > 0)
-            {
-                float gap = c.theta - cur[cur.Count - 1].theta;
-                while (gap < 0f) gap += 360f;
-                if (gap > sectorGapDeg) { sectors.Add(cur); cur = new List<AeroCandidate>(); }
-            }
-            cur.Add(c);
-        }
-        if (cur.Count > 0) sectors.Add(cur);
-        return sectors;
-    }
-
-    void LogSectors(List<AeroCandidate> radialPool, List<List<AeroCandidate>> sectors)
-    {
-        Log($"SECTORS: {sectors.Count} from {radialPool.Count} radial candidate(s), "
-                  + $"gap>{sectorGapDeg:F0}deg  [{(useSectorSelection ? "LIVE" : "shadow, not used")}]");
-        for (int s = 0; s < sectors.Count; s++)
-        {
-            var sec = sectors[s];
-            float maxR = 0f, tSum = 0f;
-            string parts = "";
-            for (int i = 0; i < sec.Count; i++)
-            {
-                if (sec[i].radialDist > maxR) maxR = sec[i].radialDist;
-                tSum += sec[i].theta;
-                parts += (i > 0 ? ", " : "") + sec[i].part.name;
-            }
-            Log($"  sector {s}: theta~{tSum / sec.Count:F0}deg maxRadial={maxR:F2} "
-                      + $"n={sec.Count} [{parts}]");
-        }
-    }
-
-    // Sector x station, generalising the four slots: one source per sector, plus a fore/aft second
-    // when one sits clear of the main member.
-    void FindSourcesBySector(List<AeroCandidate> pool, List<List<AeroCandidate>> sectors)
-    {
-        float maxR = 0f;
-        for (int i = 0; i < pool.Count; i++)
-            if (pool[i].radialDist > maxR) maxR = pool[i].radialDist;
-        if (maxR <= 0f) { Log("sector pass: nothing reaches out — no vortices"); return; }
-
-        // A tube models a counter-rotating pair, which two wingtips are and three or four fins are
-        // not.
-        bool forceTrail = (sectors.Count != 2);
-
-        // Widest sector first, so the clamp keeps the biggest.
-        List<List<AeroCandidate>> ordered = new List<List<AeroCandidate>>(sectors);
-        ordered.Sort((a, b) => SectorMaxRadial(b).CompareTo(SectorMaxRadial(a)));
-
-        int made = 0;
-        for (int s = 0; s < ordered.Count && made < sectorSourceCap; s++)
-        {
-            var sec = ordered[s];
-
-            AeroCandidate main = sec[0];
-            for (int i = 1; i < sec.Count; i++)
-                if (sec[i].radialDist > main.radialDist) main = sec[i];
-
-            if (SpawnSectorSource(main, maxR, forceTrail, $"SECTOR {s} MAIN")) made++;
-            if (made >= sectorSourceCap) break;
-
-            // Station axis within this sector: fore preferred outright, aft only at tandem scale.
-            if (!axLengthSigned) continue;
-
-            float sep = Mathf.Max(secondaryMinSeparation, (main.zHi - main.zLo) * 0.15f);
-            AeroCandidate fore = null, aft = null;
-            for (int i = 0; i < sec.Count; i++)
-            {
-                var c = sec[i];
-                if (c == main) continue;
-                if (c.z > main.zHi + sep) { if (fore == null || c.radialDist > fore.radialDist) fore = c; }
-                else if (c.z < main.zLo - sep) { if (aft == null || c.radialDist > aft.radialDist) aft = c; }
-            }
-
-            AeroCandidate second = fore;
-            if (second == null && aft != null && aft.radialDist >= main.radialDist * aftSecondarySpanRatio)
-                second = aft;
-
-            if (second != null && SpawnSectorSource(second, maxR, forceTrail, $"SECTOR {s} SECOND")) made++;
-        }
-
-        Log($"sector pass: {made} source(s) from {sectors.Count} sector(s) "
-                  + $"(cap {sectorSourceCap}, tubes={(forceTrail ? "no" : "yes")})");
-    }
-
-    float SectorMaxRadial(List<AeroCandidate> sec)
-    {
-        float m = 0f;
-        for (int i = 0; i < sec.Count; i++) if (sec[i].radialDist > m) m = sec[i].radialDist;
-        return m;
-    }
-
-    bool SpawnSectorSource(AeroCandidate c, float maxR, bool forceTrail, string label)
-    {
-        Vector3 tip;
-        if (!TryFindTipVertex(c.part, c.theta, out tip))
-        {
-            Log($"{label} part={c.part.name} — no tip vertex found, skipped");
-            return false;
-        }
-
-        GameObject a = new GameObject("Anchor");
-        a.transform.position = tip;
-        a.transform.parent = c.part.transform;
-
-        // Span ratio against the widest reach on the vessel: on a rocket every fin scores ~1, on an
-        // aircraft a rudder is gated hard.
-        float ratio = Mathf.Clamp01(c.radialDist / maxR);
-        float strength = SecondaryStrength(ratio);
-
-        if (!AddSourceAtAnchor(a.transform, strength, ratio, forceTrail)) { Destroy(a); return false; }
-        Log($"{label} part={c.part.name} radial={c.radialDist:F2} theta={c.theta:F0}deg "
-                  + $"ratio={ratio:F2} strength={strength:F2}");
-        return true;
     }
 
     // First entry on the requested side of an extremity-sorted list.
@@ -1812,7 +1998,13 @@ public class WingtipVortex : MonoBehaviour
         if (seedA != null) assembly.Add(seedA.part);
         if (seedB != null) assembly.Add(seedB.part);
         if (assembly.Count == 0) return assembly;
+        Flood(pool, assembly);
+        return assembly;
+    }
 
+    // Grows the set with every candidate touching it, directly or through other candidates.
+    void Flood(List<AeroCandidate> pool, HashSet<Part> assembly)
+    {
         // Small on purpose: too generous swallows a closely mounted canard into the wing.
         float margin = Mathf.Max(0.15f, vesselSize * 0.01f);
         List<Part> pending = new List<Part>();
@@ -1839,7 +2031,6 @@ public class WingtipVortex : MonoBehaviour
             if (pending.Count == 0) break;
             for (int i = 0; i < pending.Count; i++) assembly.Add(pending[i]);
         }
-        return assembly;
     }
 
     // Fills one slot, trying the chosen part and then any other part of the same assembly on that
@@ -1913,7 +2104,7 @@ public class WingtipVortex : MonoBehaviour
         lr.sharedMaterial = LineMat(); lr.enabled = false;
 
         trailObjs.Add(obj); trails.Add(tr); lines.Add(lr);
-        anchors.Add(anchor); strengths.Add(strength); spanRatios.Add(Mathf.Clamp01(spanRatio));
+        anchors.Add(anchor); strengths.Add(strength); spanRatios.Add(Mathf.Clamp01(spanRatio)); tiers.Add(spawnTier);
         Part rootPart = vessel != null ? vessel.rootPart : null;
         anchorRoots.Add(rootPart);
         anchorRootOffsets.Add(rootPart != null ? rootPart.transform.InverseTransformPoint(anchor.position) : Vector3.zero);
@@ -1955,6 +2146,8 @@ public class WingtipVortex : MonoBehaviour
 
         // Ground-effect drift velocity and factor, frozen at birth.
         public Vector3[] geVel;
+        public float[] crow;
+        public bool blank;
         public float[] geFac;
 
         // Breakdown state at birth: seconds after shedding at which this stretch bursts (1e6 for
@@ -2011,6 +2204,7 @@ public class WingtipVortex : MonoBehaviour
         r.odo = new float[rings];
         r.inDir = new Vector3[rings];
         r.geVel = new Vector3[rings];
+        r.crow = new float[rings];
         r.geFac = new float[rings];
         r.bdT = new float[rings];
         r.bdDepth = new float[rings];
@@ -2104,6 +2298,7 @@ public class WingtipVortex : MonoBehaviour
         System.Array.Copy(r.odo, 0, r.odo, 1, n);
         System.Array.Copy(r.inDir, 0, r.inDir, 1, n);
         System.Array.Copy(r.geVel, 0, r.geVel, 1, n);
+        System.Array.Copy(r.crow, 0, r.crow, 1, n);
         System.Array.Copy(r.geFac, 0, r.geFac, 1, n);
         System.Array.Copy(r.bdT, 0, r.bdT, 1, n);
         System.Array.Copy(r.bdDepth, 0, r.bdDepth, 1, n);
@@ -2113,13 +2308,17 @@ public class WingtipVortex : MonoBehaviour
         r.inDir[0] = inward;   // see RibbonInward
 
         // Ground effect for this ring: height above ground, drift horizontal and outboard.
-        r.geVel[0] = Vector3.zero;
+        r.geVel[0] = -frameUp * frameSink;
+        r.crow[0] = frameCrowRate;
         r.geFac[0] = 0f;
         if (frameGroundOn)
         {
             float h = Mathf.Max(frameAGL + Vector3.Dot(p - frameVesselPos, frameUp), 0f);
             float b0sq = frameB0 * frameB0;
             r.geFac[0] = groundEffectEnable * b0sq / (4f * h * h + b0sq);
+            // Never more sink than the height it has, over a manoeuvre wake's life.
+            float room = Mathf.Max(h - groundClearance * frameB0, 0f) / (maneuverTimeMax * spanLifeScale);
+            r.geVel[0] = -frameUp * Mathf.Min(frameSink * (1f - r.geFac[0]), room);
 
             Vector3 outward = -r.inDir[0];
             outward -= frameUp * Vector3.Dot(outward, frameUp);
@@ -2127,7 +2326,7 @@ public class WingtipVortex : MonoBehaviour
             {
                 float hEff = Mathf.Max(h, 0.5f * frameB0);
                 float vOut = frameGamma / (4f * Mathf.PI) * b0sq / (hEff * (4f * hEff * hEff + b0sq));
-                r.geVel[0] = outward.normalized * (vOut * groundSpreadScale * groundEffectEnable);
+                r.geVel[0] += outward.normalized * (vOut * groundSpreadScale * groundEffectEnable);
             }
         }
 
@@ -2168,12 +2367,16 @@ public class WingtipVortex : MonoBehaviour
 
         if (n < 2)
         {
+            // A dark source is cleared once, then costs nothing until it sheds again.
+            if (r.blank) return;
+            r.blank = true;
             for (int v = 0; v < r.verts.Length; v++) { r.verts[v] = Vector3.zero; r.cols[v] = Color.clear; }
             r.mesh.vertices = r.verts;
             r.mesh.colors = r.cols;
             r.mesh.bounds = new Bounds(Vector3.zero, Vector3.one);
             return;
         }
+        r.blank = false;
 
         Vector3 origin = r.pts[0];
         r.obj.transform.position = origin;
@@ -2229,6 +2432,18 @@ public class WingtipVortex : MonoBehaviour
             float age = Mathf.Max(now - r.birth[src], 0f);
             float ageFrac = Mathf.Clamp01(age / Mathf.Max(life, 0.01f));
 
+            // Mirrored on the two tips through inDir, so the pair closes and opens together.
+            Vector3 crowOff = Vector3.zero;
+            float crowDim = 1f;
+            if (r.crow[src] > 0f && inwardScale >= 1f && contrailBlend > 0f)
+            {
+                // Only the long-lived high-altitude wake breaks up; a manoeuvre wake is gone first.
+                float amp = Mathf.Min(crowSeed * Mathf.Exp(r.crow[src] * age), crowCap) * contrailBlend;
+                float wave = Mathf.Sin(r.odo[src] * 2f * Mathf.PI / (crowWavelength * frameB0));
+                crowOff = (r.inDir[src] - frameUp * 0.7f).normalized * (amp * frameB0 * wave);
+                crowDim = 1f - crowPinchDim * Mathf.SmoothStep(0.8f, 1f, amp / crowCap) * Mathf.SmoothStep(0.5f, 1f, wave);
+            }
+
             // Roll-up in metres, on a real arc length.
             float grow = Mathf.Clamp01(arc / Mathf.Max(rollup, 0.01f));
             grow = grow * grow * (3f - 2f * grow);
@@ -2245,7 +2460,8 @@ public class WingtipVortex : MonoBehaviour
             float spread = ContrailSpread(ageFrac, contrailBlend);
 
             // See ribbonHeadRampFraction. Width comes up linearly, alpha as 1-(1-u)^2.
-            float headU = Mathf.Clamp01(endPos / Mathf.Max(ribbonHeadRampFraction, 0.01f));
+            // A longer-lived wake keeps its head ramp short, so a wide tube is wide near the wing.
+            float headU = Mathf.Clamp01(endPos * spanLifeScale * spanLifeScale / Mathf.Max(ribbonHeadRampFraction, 0.01f));
             float headWidth = Mathf.Lerp(ribbonHeadWidthFloor, 1f, headU);
             float headAlpha = 1f - (1f - headU) * (1f - headU);
 
@@ -2282,11 +2498,11 @@ public class WingtipVortex : MonoBehaviour
                            * endFadeR * headWidth;
 
             // Ramp in over the head, full until ribbonPeakFraction, then a taper over the rest.
-            float fadeT = Mathf.Clamp01((ageFrac - ribbonPeakFraction)
-                                        / Mathf.Max(1f - ribbonPeakFraction, 0.01f));
+            float peak = Mathf.Lerp(ribbonPeakFraction, contrailPeakFraction, contrailBlend);
+            float fadeT = Mathf.Clamp01((ageFrac - peak) / Mathf.Max(1f - peak, 0.01f));
             float alpha = live
-                ? Mathf.Clamp01(r.shed[src] * trailAlphaGain * (1f - Mathf.Pow(fadeT, ribbonFadePow))
-                                * endFade * headAlpha * CoreDim(diffG) * bdFade
+                ? Mathf.Clamp01(r.shed[src] * trailAlphaGain * TailFade(fadeT, ribbonFadePow, contrailBlend)
+                                * endFade * headAlpha * CoreDim(diffG) * bdFade * crowDim
                                 * Mathf.Pow(spread, -contrailSpreadDimPow))
                 : 0f;
             if (!live) radius = 0f;
@@ -2298,13 +2514,10 @@ public class WingtipVortex : MonoBehaviour
             // Scaled by the source's strength, not the ring's, so load wobble does not zigzag the rope.
             Vector3 centre = p + r.inDir[src] * (ribbonInwardAmp * inwardScale * ease);
 
-            // Ground-effect drift: zero at the head, opening linearly with the ring's own age.
-            if (r.geFac[src] > 0f)
-            {
-                Vector3 drift = r.geVel[src] * age;
-                if (drift.sqrMagnitude > groundCap * groundCap) drift = drift.normalized * groundCap;
-                centre += drift;
-            }
+            // Sink and ground-effect drift: zero at the head, opening linearly with the ring's own age.
+            Vector3 drift = r.geVel[src] * age;
+            if (drift.sqrMagnitude > groundCap * groundCap) drift = drift.normalized * groundCap;
+            centre += drift + crowOff;
 
             // Spiral basis from this ring's own tangent, so laid spirals are not rewritten.
             if (broken && bdBubble < 1f)
@@ -2352,6 +2565,9 @@ public class WingtipVortex : MonoBehaviour
                 majorR = Mathf.Max(majorR, pixelRadius);
                 minorR = Mathf.Max(minorR, pixelRadius);
                 stripeAmt *= resolved;
+                // A contrail's fading tail gives up the light the widening added, so a distant end
+                // thins out instead of holding a full-bright line to its last ring.
+                alpha *= Mathf.Lerp(1f, resolved, contrailBlend * fadeT);
             }
 
             // cos/sin of the twist once, then rotate the precomputed unit circle into place.
@@ -2583,7 +2799,38 @@ public class WingtipVortex : MonoBehaviour
         return anchor.transform;
     }
 
+    // An exception in the frame update would repeat every frame: log the first few, then stop this
+    // controller and remove what it drew.
+    private const int maxFailures = 5;
+    private int failures;
+
     void Update()
+    {
+        try { Frame(); }
+        catch (System.Exception e)
+        {
+            failures++;
+            Log($"error in the frame update ({failures}/{maxFailures}): {e}");
+            if (failures < maxFailures) return;
+            enabled = false;
+            try
+            {
+                ClearSources();
+                for (int i = 0; i < fadingWakes.Count; i++) DestroyRibbon(fadingWakes[i]);
+                fadingWakes.Clear();
+            }
+            catch { }
+            Log("too many errors, vortices switched off for this craft");
+        }
+    }
+
+    // Switched off in the settings: after every wake shed before that has expired the sources are
+    // dropped, and found again when the switch comes back.
+    private const float offIdleAfter = 15f;   // seconds; longer than any wake lives
+    private float offTime;
+    private bool dormant;
+
+    void Frame()
     {
         // Bound to one craft for life (see `target`); vessel stays null until Start() has waited
         // out unpack and settle.
@@ -2609,6 +2856,21 @@ public class WingtipVortex : MonoBehaviour
         if (badFrame)
             dt = 0.01f; // clamp aggressively
 
+        offTime = VortexVapor.ModSettings.VortexScale <= 0f ? offTime + rawDelta : 0f;
+        if (offTime > offIdleAfter)
+        {
+            if (!dormant) { dormant = true; ClearSources(true); }
+            UpdateFadingWakes(dt);
+            return;
+        }
+        if (dormant)
+        {
+            dormant = false;
+            structureDirty = true;
+            ComputeVesselBounds();
+            FindVortexSources();
+            return;
+        }
 
         // Restore renderers after an invalid frame.
         for (int i = 0; i < trails.Count; i++)
@@ -2685,12 +2947,19 @@ public class WingtipVortex : MonoBehaviour
         // Frame-rate independent smoothing of the measurement (see liftSmoothTime).
         smoothedLiftG = Mathf.Lerp(smoothedLiftG, rawLiftG, 1f - Mathf.Exp(-dt / liftSmoothTime));
         float g = smoothedLiftG;
+        secLoadGate = Mathf.Lerp(secLoadGate, SecondaryLoad(), 1f - Mathf.Exp(-dt / liftSmoothTime));
+        if (VortexVapor.WingVaporAddon.Verbose && secLift.Count > 0 && Time.time - secLoadLogged > 3f && g > 1.5f)
+        {
+            secLoadLogged = Time.time;
+            Log($"secondary load gate={secLoadGate:F2} at {g:F1} g");
+        }
 
         // See onsetLoadRef: thresholds move with rho*V so the effect keys off circulation; the
         // scale is 1 at sea level and 250 m/s.
         float rho = (float)vessel.atmDensity;
         float onsetScale = Mathf.Clamp(rho * speed / (onsetRefDensity * onsetRefSpeed),
-                                       onsetScaleMin, onsetScaleMax);
+                                       onsetScaleMin, onsetScaleMax)
+                           / VortexVapor.ModSettings.VortexSensitivityGain;   // the sensitivity setting
         float gOnset = onsetLoadRef * onsetScale;
 
         airborneBlend = Mathf.MoveTowards(airborneBlend, vessel.LandedOrSplashed ? 0f : 1f,
@@ -2709,6 +2978,7 @@ public class WingtipVortex : MonoBehaviour
             : Mathf.MoveTowards(currentIntensity, targetIntensity, decaySpeed * dt);
 
         float intensity = currentIntensity;
+        if (stacked) UpdateTiers(g, gOnset, onsetSpanRef * onsetScale, flyingGate, dt);
 
         // Circulation model (see massSpanFactor): mass/span cached on the bounds timer, speed live.
         float circFactor = sizeFactor;
@@ -2734,6 +3004,8 @@ public class WingtipVortex : MonoBehaviour
         float contrailLen = Mathf.Clamp(VortexVapor.ModSettings.ContrailLength, 0.2f, 2f);
         float contrailTimeMinNow = contrailTimeMin * contrailLen, contrailTimeMaxNow = contrailTimeMax * contrailLen;
         float contrailWidthNow = contrailWidthScale * Mathf.Max(VortexVapor.ModSettings.ContrailWidth, 0.1f);
+        float vortexLen = Mathf.Clamp(VortexVapor.ModSettings.VortexLength, 0.25f, 2f);
+        float vortexWidth = Mathf.Clamp(VortexVapor.ModSettings.VortexWidth, 0.25f, 2f);
 
         // Approach-vapor floor needs dense air, a wing near its lift limit, and airborne.
         float sunElevation;
@@ -2769,6 +3041,17 @@ public class WingtipVortex : MonoBehaviour
         frameGamma = gamma;
         frameSpeed = vRef;
         frameB0 = 0.25f * Mathf.PI * Mathf.Max(vesselSpan, 0.1f);
+        // Near-level flight only, and none for a rocket; eased so neighbouring rings share a rate.
+        float sinkNow = airOk && verticalLauncher != 1
+            ? Mathf.Clamp(vesselMassTons * 1000f * (float)vessel.graviticAcceleration.magnitude
+                          / (rho * vRef * frameB0 * 2f * Mathf.PI * frameB0), sinkMin, sinkMax)
+              * Mathf.Clamp01(g) * (1f - Mathf.Clamp01((g - sinkLevelG) / sinkLevelG))
+            : 0f;
+        frameSink = Mathf.Lerp(frameSink, sinkNow, 1f - Mathf.Exp(-dt / sinkSmoothTime));
+        // Gamma0 over the rolled-up spacing b0 is gamma * 4/pi.
+        frameCrowRate = (airOk && verticalLauncher != 1 && VortexVapor.ModSettings.WakeBreakup)
+            ? Mathf.Min(crowGrowth * gamma * (4f / Mathf.PI) / (2f * Mathf.PI * frameB0 * frameB0), crowRateMax)
+            : 0f;
         frameR0Vis = r0;
         frameUp = (Vector3)vessel.upAxis;
         frameVesselPos = (Vector3)vessel.CoM;
@@ -2944,7 +3227,7 @@ public class WingtipVortex : MonoBehaviour
 
                         if (trailSinkRate > 0f)
                         {
-                            float rate = trailSinkRate * Mathf.Lerp(1f, sinkAgeFalloff, ageFrac);
+                            float rate = frameSink * Mathf.Lerp(1f, sinkAgeFalloff, ageFrac);
                             // Near the ground the image vortex cancels the descent more as the
                             // vertex gets lower; per vertex, from its own height.
                             if (frameGroundOn)
@@ -3014,11 +3297,14 @@ public class WingtipVortex : MonoBehaviour
             // Belt and braces with the staleness check: a part can be destroyed between checks.
             if (anchor == null) continue;
 
-            float visible = intensity * strengths[i] * circFactor;
+            // A stacked tier: its own onset, and its share of the side's brightness.
+            int tier = tiers[i];
+            float weight = tier >= 0 ? tierWeight[tier] : strengths[i];
+            float visible = (tier >= 0 ? tierIntensity[tier] : intensity) * weight * circFactor;
 
             // Applied before the light and density multipliers, so a night landing does not glow.
             if (approachFloor > 0f)
-                visible = Mathf.Max(visible, approachFloor * strengths[i]);
+                visible = Mathf.Max(visible, approachFloor * weight);
 
             // See nightFloorScale; dayLightScale is the tuned daytime look.
             float nightScale = Mathf.Lerp(nightFloorScale, dayLightScale, sunLit);
@@ -3031,8 +3317,8 @@ public class WingtipVortex : MonoBehaviour
             if (contrailBlend > 0f)
             {
                 visible = Mathf.Max(visible,
-                                    Mathf.Lerp(0.1f, 0.5f, contrailBlend)
-                                    * strengths[i] * atmFactor * nightScale);
+                                    Mathf.Lerp(0.1f, 0.5f, contrailBlend) * Mathf.Clamp01(contrailBlend / contrailOnsetBand)
+                                    * weight * atmFactor * nightScale);
                 visible *= Mathf.Lerp(1f, 1.5f, contrailBlend);
                 visible *= Mathf.Lerp(1f, VortexVapor.ModSettings.ContrailStrength, contrailBlend);
             }
@@ -3048,7 +3334,7 @@ public class WingtipVortex : MonoBehaviour
                 float vGate = Mathf.Clamp01((speed - secondarySpeedMin) / Mathf.Max(secondarySpeedFull - secondarySpeedMin, 0.01f));
 
                 // Not Lerp(gate, 1, mainLike): the gate must be able to reach zero.
-                float gate = gGate * vGate;
+                float gate = gGate * vGate * secLoadGate;
                 visible *= gate;
 
                 // One-shot log, the first time any secondary lights up, with every term that
@@ -3058,7 +3344,7 @@ public class WingtipVortex : MonoBehaviour
                     loggedSecondaryGate = true;
                     Log($"secondary live: span={spanRatios[i]:F2} mainLike={mainLike:F2} "
                               + $"sizeMult={sizeMult:F2}x g={g:F2} gMin={gMin:F2} "
-                              + $"gGate={gGate:F2} vGate={vGate:F2} gate={gate:F2} "
+                              + $"gGate={gGate:F2} vGate={vGate:F2} load={secLoadGate:F2} gate={gate:F2} "
                               + $"strength={strengths[i]:F3} visible={visible:F3}");
                 }
             }
@@ -3106,9 +3392,10 @@ public class WingtipVortex : MonoBehaviour
             // The tube's lifetime is read here, since tr.time is only updated in the trail block.
             float shutdownK = 1f - Mathf.Exp(-dt / Mathf.Max(wakeShutdownTau, 0.01f));
             float stability = Mathf.Clamp01((abnormalFrameThreshold - rawDelta) / abnormalFrameThreshold);
-            float targetTime = Mathf.Lerp(Mathf.Lerp(maneuverTimeMin, maneuverTimeMax, stability),
-                                          Mathf.Lerp(contrailTimeMinNow, contrailTimeMaxNow, stability),
-                                          contrailBlend);
+            float targetTime = spanLifeScale
+                               * Mathf.Lerp(Mathf.Lerp(maneuverTimeMin, maneuverTimeMax, stability) * vortexLen,
+                                            Mathf.Lerp(contrailTimeMinNow, contrailTimeMaxNow, stability),
+                                            contrailBlend);
 
             // See secondaryWakeLength. Main sources keep the full ribbonMaxLength; a secondary gets
             // a stub whose length follows its size.
@@ -3169,8 +3456,7 @@ public class WingtipVortex : MonoBehaviour
                 // One-shot, since the trail block is skipped for a tube source.
                 if (tr.enabled) { tr.Clear(); tr.enabled = false; }
 
-                float rNorm = Mathf.Clamp(vesselSize / 30f, 0.2f, 1f);
-                float rScale = 1f + Mathf.Pow(rNorm, 2.2f) * 2.0f;
+                float rScale = spanWidthScale;
                 float now = Time.time;
 
                 // Same lifetime curve as the TrailRenderer, read from targetTime, bounded by
@@ -3220,7 +3506,7 @@ public class WingtipVortex : MonoBehaviour
                     }
                 }
 
-                rb.lastWidth = rScale * Mathf.Lerp(1f, contrailWidthNow, contrailBlend);
+                rb.lastWidth = rScale * Mathf.Lerp(vortexWidth, contrailWidthNow, contrailBlend);
                 rb.lastBlend = contrailBlend; rb.lastLife = life; rb.lastInward = Mathf.Clamp01(strengths[i]);
                 BuildRibbonMesh(rb, now, rb.lastWidth, rb.lastBlend, rb.lastLife, rb.lastInward);
             }
@@ -3378,6 +3664,9 @@ public class WingtipVortex : MonoBehaviour
         float rollupMetres = Mathf.Clamp(vesselSize * rollupSizeScale, rollupMinMetres, rollupMaxMetres);
         float trailMetres = Mathf.Max(speedMps * Mathf.Max(tailAge - headAge, 0.01f), 0.01f);
         float rampFrac = Mathf.Clamp(rollupMetres / trailMetres, 0.0002f, 0.5f);
+        // A contrail builds up over its first stretch, as the wing tube does.
+        float headFrac = Mathf.Clamp(contrailHeadSeconds / Mathf.Max(tailAge - headAge, 0.01f), 0.0002f, 0.25f);
+        rampFrac = Mathf.Max(rampFrac, headFrac * contrailBlend);
 
         // Width: keys placed explicitly, most inside the ramp; a power distribution would leave the
         // taper between samples.
@@ -3411,14 +3700,17 @@ public class WingtipVortex : MonoBehaviour
         for (int k = 0; k < shedKeyCount; k++)
         {
             float u = (float)k / (shedKeyCount - 1);
+            // In the contrail band the second key sits at the end of the build-up.
+            if (contrailBlend > 0f && k > 0) u = Mathf.Lerp(headFrac, 1f, (float)(k - 1) / (shedKeyCount - 2));
             float shed = ShedAt(hist, u, headAge, tailAge);
             float fadeT = Mathf.Clamp01((u - ribbonPeakFraction)
                                         / Mathf.Max(1f - ribbonPeakFraction, 0.01f));
             // Paired with the CoreGrowth applied to the width keys above, for the same reason.
             float dim = CoreDim(CoreGrowth(Mathf.Lerp(headAge, tailAge, u), groundRateMult))
                         * Mathf.Pow(ContrailSpread(u, contrailBlend), -contrailSpreadDimPow);
+            float head = Mathf.Lerp(1f, Mathf.SmoothStep(0f, 1f, u / headFrac), contrailBlend);
             shedAlphaKeys[k] = new GradientAlphaKey(
-                Mathf.Clamp01(shed * trailAlphaGain * (1f - Mathf.Pow(fadeT, fadePow)) * dim), u);
+                Mathf.Clamp01(shed * trailAlphaGain * TailFade(fadeT, fadePow, contrailBlend) * dim * head), u);
         }
 
         shedCurve.keys = widthKeys;
@@ -3462,17 +3754,14 @@ public class WingtipVortex : MonoBehaviour
         public float z;           // longitudinal position of the bounds centre
         public float zLo, zHi;    // longitudinal extent
 
-        // Roll-axis-relative: radialDist is the 2D magnitude perpendicular to the length axis and
-        // theta its angle in degrees; not the same as extremity, so radialDist >= |extremity|.
-        public float radialDist;
-        public float theta;
+        // Exact lateral and vertical extent in the craft's frame; filled by MeasureBox.
+        public bool measured;
+        public float xLo, xHi, yLo, yHi;
 
-        public AeroCandidate(Part p, Bounds b, bool left, float ext, float zc, float halfZ,
-                             float rDist, float th)
+        public AeroCandidate(Part p, Bounds b, bool left, float ext, float zc, float halfZ)
         {
             part = p; bounds = b; isLeft = left; extremity = ext;
             z = zc; zLo = zc - halfZ; zHi = zc + halfZ;
-            radialDist = rDist; theta = th;
         }
     }
 }
@@ -3569,5 +3858,6 @@ public class WingtipVortexManager : MonoBehaviour
         foreach (var kv in controllers)
             if (kv.Value != null) Destroy(kv.Value.gameObject);
         controllers.Clear();
+        WingtipVortex.ForgetTailParts();
     }
 }

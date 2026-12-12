@@ -137,6 +137,8 @@ namespace VortexVapor
             Debug.Log("[VORTEX] wing vapor: too many errors, switched off for this flight");
         }
 
+        readonly List<PartAeroState> aeroParts = new List<PartAeroState>();
+
         void PhysicsStep()
         {
             // The held craft was destroyed (Unity == null on a destroyed object).
@@ -190,7 +192,7 @@ namespace VortexVapor
             }
             else if (step % stride == 0)
             {
-                parts = AeroState.Read(vessel, -downstream);
+                parts = AeroState.Read(vessel, -downstream, aeroParts);
                 AeroState.Surfaces(parts, surfaces);
                 stride = Mathf.Clamp((surfaces.Count + PartsPerStride - 1) / PartsPerStride, 1, MaxStride);
                 if (surfaces.Count > 0)
@@ -328,6 +330,9 @@ namespace VortexVapor
             GameEvents.onVesselChange.Remove(OnVesselChange);
             vaporRenderer.Clear();
             raymarch.Destroy();
+            // Statics keyed by this flight's parts.
+            AeroState.ClearCache();
+            RaymarchVapor.CanardParts.Clear();
         }
     }
 }

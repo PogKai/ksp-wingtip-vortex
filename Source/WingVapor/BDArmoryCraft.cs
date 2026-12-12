@@ -40,9 +40,8 @@ namespace VortexVapor
             return false;
         }
 
-        // a store under a wing: a drop tank (fuel, no engine or intake), a rail, pylon,
-        // A hardpoint, pod, or its parent, surface-attached below a wing.
-        // directly or through up to two other parts. It carries no vapor; the airframe's own parts stay.
+        // A store under a wing: a drop tank (fuel, no engine or intake), rail, pylon, hardpoint or pod, or a part carrying
+        // one, surface-attached below a wing directly or through up to two other parts. It carries no vapor.
         const float StoreDropM = 0.12f;
         static readonly string[] MountWords = { "rail", "pylon", "hardpoint", "pod", "rack" };
         public static bool IsWingStore(Part part, Vector3 up)

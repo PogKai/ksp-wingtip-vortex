@@ -655,6 +655,14 @@ Part ConePart(float3 p)
     return r;
 }
 
+// With one wing gone, nothing is drawn on the lost side past the root.
+float _SideKeep;
+float SideKept(float z)
+{
+    if (_SideKeep == 0) return 1;
+    return 1 - smoothstep(_RootSpanM, _RootSpanM + 0.6, -z * _SideKeep);
+}
+
 // The whole field at a point; `tips` 0 leaves the tip vortices out (shadow samples).
 Part FieldParts(float3 p, float tips, out float untipped)
 {
@@ -662,6 +670,7 @@ Part FieldParts(float3 p, float tips, out float untipped)
     p.y -= (_WingFlex.x + _WingFlex.y * flexSpan) * flexSpan;
     float3 folded = float3(p.x, p.y, abs(p.z));
     float side = p.z < 0 ? -1 : 1;
+    float kept = SideKept(p.z);
     Part total;
     total.deficit = 0;
     total.outside = FAR;
@@ -670,14 +679,14 @@ Part FieldParts(float3 p, float tips, out float untipped)
     if (tips > 0.5 && _EffectTip > 0.5)
     {
         Part t = TipVortex(p);
-        total.deficit += t.deficit;
+        total.deficit += t.deficit * kept;
         total.outside = min(total.outside, t.outside);
         total.step = min(total.step, t.outside <= 0 ? t.step : FAR);
     }
     if (_EffectEdge > 0.5)
     {
         Part e = EdgePart(folded, side);
-        total.deficit += e.deficit;
+        total.deficit += e.deficit * kept;
         total.outside = min(total.outside, e.outside);
         total.step = min(total.step, e.outside <= 0 ? e.step : FAR);
         untipped = min(untipped, e.outside);
@@ -685,7 +694,7 @@ Part FieldParts(float3 p, float tips, out float untipped)
     if (_EffectWing > 0.5)
     {
         Part w = WingPart(folded, side);
-        total.deficit += w.deficit * (1 - _DebugOff.x);
+        total.deficit += w.deficit * (1 - _DebugOff.x) * kept;
         total.outside = min(total.outside, w.outside);
         total.step = min(total.step, w.outside <= 0 ? w.step : FAR);
         untipped = min(untipped, w.outside);
@@ -693,7 +702,7 @@ Part FieldParts(float3 p, float tips, out float untipped)
     if (_EffectWing > 0.5 && _CanardC.y > 0)
     {
         Part cp = CanardPart(folded, side);
-        total.deficit += cp.deficit * (1 - _DebugOff.z);
+        total.deficit += cp.deficit * (1 - _DebugOff.z) * kept;
         total.outside = min(total.outside, cp.outside);
         total.step = min(total.step, cp.outside <= 0 ? cp.step : FAR);
         untipped = min(untipped, cp.outside);

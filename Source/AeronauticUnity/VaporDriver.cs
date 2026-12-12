@@ -255,16 +255,21 @@ namespace VortexVapor
             Detail = detail;
             material.WriteFrame(time, seed, stepScale, detail, MaxSteps, Effects);
             material.WritePixelStep(camera);
-            material.Material.SetVector("_VaporFog", new Vector4(RenderSettings.fog ? (int)RenderSettings.fogMode : 0,
+            material.Material.SetVector(fogId, new Vector4(RenderSettings.fog ? (int)RenderSettings.fogMode : 0,
                 RenderSettings.fogDensity, RenderSettings.fogStartDistance, RenderSettings.fogEndDistance));
-            material.Material.SetColor("_VaporFogColor", QualitySettings.activeColorSpace == ColorSpace.Linear ? RenderSettings.fogColor.linear : RenderSettings.fogColor);
+            material.Material.SetColor(fogColorId, QualitySettings.activeColorSpace == ColorSpace.Linear ? RenderSettings.fogColor.linear : RenderSettings.fogColor);
             float distance = Mathf.Max(1, Vector3.Distance(camera.transform.position, objectToWorld.MultiplyPoint3x4((boxMin + boxMax) * 0.5f)));
             float diameter = (float)Mathf.Max((float)state.Field.EdgeRopeM * 2, 0.03f);
             float pixels = diameter * camera.pixelHeight / (2 * distance * Mathf.Tan(camera.fieldOfView * Mathf.Deg2Rad * 0.5f));
-            bool protectRopes = (Effects.LeadingEdgeVortices || Effects.TipVortices) && pixels < 4;
+            // Full resolution only for a thin vortex that is drawn this frame.
+            bool thin = Effects.LeadingEdgeVortices && state.Field.EdgeBoundM > 0
+                     || Effects.TipVortices && (state.Field.TipBoundM > 0 || state.Field.SecondBoundM > 0);
+            bool protectRopes = thin && pixels < 4;
             if (!VaporVolumePass.Submit(camera, cube, objectToWorld, material.Material, protectRopes))
                 Graphics.DrawMesh(cube, objectToWorld, material.Material, layer, camera, 0, null, false, false);
         }
+
+        static readonly int fogId = Shader.PropertyToID("_VaporFog"), fogColorId = Shader.PropertyToID("_VaporFogColor");
 
         public Vector3 CameraLocalPosition(Camera camera)
         {

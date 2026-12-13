@@ -4,6 +4,18 @@ All notable changes to KSP Wingtip Vortex.
 
 ---
 
+## 2.3.1 — Vapor and separated-craft fixes
+
+### Fixed
+
+* **Wing vapor cut off at a straight line or missing** when the craft sat off the centre of the screen, in close views and with two craft in view.
+* **Faint haze over the fuselage ending in a hard vertical edge behind the cockpit** as vapor first builds in a pull.
+* **Separable craft (several aircraft launched as one and released) had a single wingtip vortex or none.** A craft whose root part is rolled on its side now has its wingspan found from its lifting surfaces, for both vortices and wing vapor.
+* **An armed aircraft with no weapon manager was skipped as a missile.** Anything with a cockpit, probe core or seat is now a craft.
+* **Wing vapor stayed off a wide, flat fuselage for the whole flight** when the craft was measured the moment it arrived on the runway, before its parts had their final shape. The craft is now measured again from fresh part shapes once it takes off.
+
+---
+
 ## 2.3.0 — Tabbed settings, sensitivity, scaled wakes and biplanes
 
 ### Added

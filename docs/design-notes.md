@@ -157,3 +157,18 @@ onset load. Brightness is weighted by circulation share so two tips do not doubl
 Not done: the two trails on a side do not orbit or merge (the report puts merger at 13 spans or
 more, often past the visible wake); closed box wings and triplanes are treated as two tiers or as
 one wing; the wing vapor still measures one wing.
+
+## Rolled root parts
+
+A craft released from a carrier can have a root part lying on its side, so the root's right axis
+is the craft's vertical. The root is treated as rolled when the lifting surfaces spread least along
+its right (by a factor of 1.2 against both other axes). A wing is flat, so that axis is the
+vertical; span against length is then settled by the control point's nose direction, because a
+wide short craft has more part spread across its span than along its length.
+
+## Measuring again at takeoff
+
+A craft launched from the SPH can be measured the moment it unpacks, before its parts have their
+final shape; a Su-57 read its fuselage at about half its real cross-section and kept it all flight.
+The ground measurement is therefore replaced once the craft leaves the ground, from freshly read
+meshes, on the background worker so the takeoff has no hitch.

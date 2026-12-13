@@ -107,6 +107,9 @@ namespace VortexVapor
             if (whole) { left = bottom = -1; right = top = 1; }
             else
             {
+                // Mirrored top to bottom as well: the camera target can be either way up.
+                float low = Mathf.Min(bottom, -top), high = Mathf.Max(top, -bottom);
+                bottom = low; top = high;
                 left = Mathf.Clamp(left - mx, -1, 1); right = Mathf.Clamp(right + mx, -1, 1);
                 bottom = Mathf.Clamp(bottom - my, -1, 1); top = Mathf.Clamp(top + my, -1, 1);
             }

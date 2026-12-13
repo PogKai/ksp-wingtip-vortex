@@ -77,8 +77,11 @@ namespace VortexVapor
                 if (groundFrameFlipped) Rebuild(v);
                 else
                 {
+                    // Measured again from fresh meshes: a craft measured as it unpacked may not have its final shape yet.
                     measuredGrounded = false;
-                    Debug.Log("[VORTEX] wing vapor: takeoff reused unchanged airframe for " + v.vesselName);
+                    meshCache = null;
+                    takeoffRemeasure = true;
+                    Remeasure(v);
                 }
             }
         }
@@ -182,6 +185,8 @@ namespace VortexVapor
         }
 
         float pendingMoved, pendingStart;
+        bool takeoffRemeasure;
+        double groundBodyM;
 
         // The measured shape is a few frames old: each frame it is moved on by the last two measurements' difference.
         // When a new measurement lands, the jump between what was drawn and what is now drawn is eased out (CarryBlendS).
@@ -657,9 +662,14 @@ namespace VortexVapor
                 pods++;
             }
             if (pods > 0 && pod < 0) length = -length;
-            Vector3 vertical = Vector3.Cross(length, Vector3.right).normalized;
+            Vector3 span = Vector3.right;
+            if (RolledAxes(v, out Vector3 rolledLength, out Vector3 rolledSpan)) { length = rolledLength; span = rolledSpan; }
+            Vector3 vertical = Vector3.Cross(length, span).normalized;
             bool grounded = v.LandedOrSplashed || v.srfSpeed < 30;
-            bool flipped = grounded && Vector3.Dot(root.TransformDirection(vertical), (Vector3)v.upAxis) < 0;
+            // A rolled root has no up of its own: in flight the control point's belly axis gives it.
+            bool rolled = span != Vector3.right;
+            Vector3 skyward = rolled && !grounded && v.ReferenceTransform != null ? -v.ReferenceTransform.forward : (Vector3)v.upAxis;
+            bool flipped = (grounded || rolled) && Vector3.Dot(root.TransformDirection(vertical), skyward) < 0;
             if (flipped) vertical = -vertical;
             Quaternion canonicalFrame = CanonicalFrame.FromAxes(length, vertical);
             Quaternion rotation = root.rotation * canonicalFrame;
@@ -798,6 +808,12 @@ namespace VortexVapor
             lastShape = shape; lastShapeAt = job.At; newMeasure = true;
             int flags = job.Flags, pods = job.Pods;
             bool grounded = job.Grounded;
+            if (takeoffRemeasure)
+            {
+                takeoffRemeasure = false;
+                Debug.Log($"[VORTEX] wing vapor: takeoff re-measured {v.vesselName}: body radius {groundBodyM:F2} m on the ground, {airframe.FuselageRadiusM:F2} m now");
+            }
+            if (!remeasuring) groundBodyM = airframe.FuselageRadiusM;
             if (remeasuring && !WingVaporAddon.Verbose) return true;
             Debug.Log($"[VORTEX] wing vapor: raymarch airframe for {v.vesselName}: span {airframe.SpanM:F1} m, root chord {airframe.RootChordM:F1} m, "
                       + $"tip chord {airframe.TipChordM:F1} m, sweep {airframe.LeadingEdgeSweepRad * 180 / Math.PI:F0} deg, root at {airframe.RootSpanM:F2} m, "
@@ -916,6 +932,44 @@ namespace VortexVapor
                 }
             }
             return list.ToArray();
+        }
+
+        const float SpanAxisMargin = 1.2f;
+
+        // A rolled root part: the lifting surfaces spread least along its right, which is then the
+        // craft's vertical. Length and span, in the root's frame, come from the control point's nose.
+        internal static bool RolledAxes(Vessel v, out Vector3 length, out Vector3 span)
+        {
+            length = Vector3.forward; span = Vector3.right;
+            Transform root = v.rootPart.transform;
+            float right = SurfaceSpread(v, root.right) * SpanAxisMargin;
+            if (right <= 0f || right >= SurfaceSpread(v, root.forward) || right >= SurfaceSpread(v, root.up)) return false;
+            Transform control = v.ReferenceTransform;
+            bool forward = control != null && control != root
+                ? Mathf.Abs(Vector3.Dot(control.up, root.forward)) >= Mathf.Abs(Vector3.Dot(control.up, root.up))
+                : Spread(v, root.forward) >= 0.95f * Spread(v, root.up);
+            length = forward ? Vector3.forward : Vector3.up;
+            span = forward ? Vector3.up : Vector3.forward;
+            return true;
+        }
+
+        static float SurfaceSpread(Vessel v, Vector3 direction)
+        {
+            float lo = float.MaxValue, hi = float.MinValue;
+            foreach (Part p in v.parts)
+            {
+                if (p == null || !WingtipVortex.IsAeroSurface(p) || p.ShieldedFromAirstream) continue;
+                PartBox box = AeroState.GetBox(p);
+                if (box == null || box.t == null) continue;
+                for (int corner = 0; corner < 8; corner++)
+                {
+                    Vector3 local = box.center + Vector3.Scale(box.extents, new Vector3((corner & 1) != 0 ? 1 : -1, (corner & 2) != 0 ? 1 : -1, (corner & 4) != 0 ? 1 : -1));
+                    float d = Vector3.Dot(box.t.TransformPoint(local), direction);
+                    lo = Mathf.Min(lo, d);
+                    hi = Mathf.Max(hi, d);
+                }
+            }
+            return hi >= lo ? hi - lo : 0f;
         }
 
         static float Spread(Vessel v, Vector3 direction)

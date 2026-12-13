@@ -10,7 +10,7 @@ using System.Collections.Generic;
 // whole life.
 public class WingtipVortex : MonoBehaviour
 {
-    public const string ModVersion = "2.3.0";
+    public const string ModVersion = "2.3.1";
 
     // The craft this controller draws. Set by the manager immediately after AddComponent, which
     // is before Start() runs.
@@ -1043,6 +1043,11 @@ public class WingtipVortex : MonoBehaviour
         }
         // Ties go to forward.
         axLengthLocal = (fwdSpread >= upSpread * 0.95f) ? Vector3.forward : Vector3.up;
+        if (VortexVapor.RaymarchVapor.RolledAxes(vessel, out Vector3 rolledLength, out Vector3 rolledSpan))
+        {
+            axLengthLocal = rolledLength; axLateralLocal = rolledSpan;
+            Log("root part is rolled: span taken across its other axis");
+        }
 
         // The nose direction comes from a command pod, which sits ahead of the centre on
         // essentially every aircraft.
@@ -1239,7 +1244,7 @@ public class WingtipVortex : MonoBehaviour
 
     void LateralRange(List<Renderer> accepted, ref float lo, ref float hi, bool exact)
     {
-        AxisRange(accepted, vesselTransform.right, ref lo, ref hi, exact);
+        AxisRange(accepted, axLateral, ref lo, ref hi, exact);
     }
 
     void AxisRange(List<Renderer> accepted, Vector3 right, ref float lo, ref float hi, bool exact)
@@ -1285,8 +1290,8 @@ public class WingtipVortex : MonoBehaviour
         float lo = float.MaxValue, hi = float.MinValue;
         PartLateralRange(p, ref lo, ref hi, true);
         if (hi < lo)
-            return Mathf.Abs(Vector3.Dot(worldB.center - vesselTransform.position, vesselTransform.right))
-                   + ExtentAlong(worldB, vesselTransform.right);
+            return Mathf.Abs(Vector3.Dot(worldB.center - vesselTransform.position, axLateral))
+                   + ExtentAlong(worldB, axLateral);
         return Mathf.Max(Mathf.Abs(lo), Mathf.Abs(hi));
     }
 
@@ -1302,6 +1307,8 @@ public class WingtipVortex : MonoBehaviour
 
     void ComputeVesselBounds()
     {
+        // The span is measured across the resolved lateral axis, which a rolled root changes.
+        axLateralLocal = VortexVapor.RaymarchVapor.RolledAxes(vessel, out _, out Vector3 rolledSpan) ? rolledSpan : Vector3.right;
         if (structureDirty || Time.time - renderersCachedAt > RendererCacheLife)
         {
             ownRenderers.Clear();
@@ -1319,7 +1326,7 @@ public class WingtipVortex : MonoBehaviour
             // The part origin always counts, so the measurement is never empty.
             if (!initialized) { vesselBounds = new Bounds(part.transform.position, Vector3.zero); initialized = true; }
             else vesselBounds.Encapsulate(part.transform.position);
-            float x = Vector3.Dot(part.transform.position - vesselTransform.position, vesselTransform.right);
+            float x = Vector3.Dot(part.transform.position - vesselTransform.position, axLateral);
             if (x < latLo) latLo = x;
             if (x > latHi) latHi = x;
 
@@ -3544,7 +3551,7 @@ public class WingtipVortex : MonoBehaviour
                 if (lr.positionCount != dynLen) lr.positionCount = dynLen;
 
                 Vector3 perp = Vector3.Cross(flow, worldUp).normalized;
-                float sideSign = Mathf.Sign(vessel.transform.InverseTransformPoint(anchor.position).x);
+                float sideSign = Mathf.Sign(Vector3.Dot(anchor.position - vesselTransform.position, axLateral));
                 float cruiseFactor = contrailBlend;
                 float stressFactor = Mathf.Clamp01((g - 4f) / 6f + (speed - 200f) / 200f);
                 float lengthScale = Mathf.Lerp(1.0f, 4.0f, Mathf.Clamp01(speed / 300f)) * Mathf.Lerp(1f, 0.4f, stressFactor);

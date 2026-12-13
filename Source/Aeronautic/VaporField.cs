@@ -1094,7 +1094,10 @@ namespace VortexVapor.Aeronautic
                 {
                     double reach = WingFieldHeight * f.ReachScale * Math.Min(deepest, f.ReachChordM) / Math.Max(Aerodynamics.CompressibilityBeta(f.NormalMach), WingHeightMinBeta);
                     f.WingBoundM = reach * WingCover.ProfileTop(strongest / needed, shape.Cover != null) * 1.1 + 0.05;
-                    Union(ref any, bmin, bmax, wingFront - 0.05 * deepest - (shape.Cover != null ? shape.Cover.FrontM : 0), wingLow - 0.05, -semispan, wingBack + 0.1 * f.TipChordM + (shape.Cover != null ? Math.Max(CoverTrailM, f.BodyTrailM) + WingCover.FlowLean * (f.WingBoundM + WingCover.MaxRiseM) : 0), wingHigh + f.WingBoundM + (shape.Cover != null ? WingCover.MaxRiseM : 0), semispan);
+                    // The sheet over a covered body reaches ahead of the wing: the box takes in the body's front.
+                    double boxFront = wingFront - 0.05 * deepest - (shape.Cover != null ? shape.Cover.FrontM : 0);
+                    if (shape.Cover != null && shape.Cover.Body != null) boxFront = Math.Min(boxFront, shape.Cover.BodyMinX - shape.Cover.CellM * 3);
+                    Union(ref any, bmin, bmax, boxFront, wingLow - 0.05, -semispan, wingBack + 0.1 * f.TipChordM + (shape.Cover != null ? Math.Max(CoverTrailM, f.BodyTrailM) + WingCover.FlowLean * (f.WingBoundM + WingCover.MaxRiseM) : 0), wingHigh + f.WingBoundM + (shape.Cover != null ? WingCover.MaxRiseM : 0), semispan);
                 }
             }
 

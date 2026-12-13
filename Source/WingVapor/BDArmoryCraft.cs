@@ -18,6 +18,8 @@ namespace VortexVapor
             {
                 Part p = v.parts[i];
                 if (p == null || p.Modules == null) continue;
+                // A cockpit, probe core or seat makes it a craft, armed or not.
+                if (RaymarchVapor.IsControlPart(p)) return false;
                 for (int m = 0; m < p.Modules.Count; m++)
                 {
                     PartModule pm = p.Modules[m];
